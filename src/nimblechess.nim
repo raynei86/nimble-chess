@@ -1,3 +1,2 @@
-import nimblechess/[core]
-
-# Export stuff as they get added
+import ./nimblechess/piece
+export piece
