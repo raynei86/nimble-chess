@@ -1,2 +1,2 @@
-import ./nimblechess/[piece, bitboard, status, outcome, squareset]
-export piece, bitboard, status, outcome, squareset
+import ./nimblechess/[piece, bitboard, status, outcome, squareset, move]
+export piece, bitboard, status, outcome, squareset, move
