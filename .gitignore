@@ -1,0 +1,8 @@
+# Nim compiler output
+nimcache/
+build/
+*.exe
+
+# Binaries built next to sources by direct `nim c` invocations
+/src/nimblechess/*
+!/src/nimblechess/*.nim
