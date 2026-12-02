@@ -1,8 +1,7 @@
 ## Pieces, piece types and colors.
 
-import std/[hashes, strutils]
-import results
-export results
+import std/[hashes, options, strutils]
+export options
 
 type
   Color* {.pure.} = enum
@@ -54,17 +53,18 @@ func unicodeSymbol*(piece: Piece, invertColor = false): string =
   let color = if invertColor: opponent(piece.color) else: piece.color
   unicodePieceSymbols[color][piece.pieceType]
 
-func fromSymbol*(_: typedesc[Piece], symbol: string): Result[Piece, string] =
+func fromSymbol*(_: typedesc[Piece], symbol: string): Option[Piece] =
   ## Creates a piece from a symbol such as `N` or `q`.
   ##
-  ## Returns an error if the symbol is not one of `pnbrqkPNBRQK`.
+  ## Returns none if the symbol is not one of `pnbrqkPNBRQK`.
   if symbol.len == 1:
     let lower = symbol.toLowerAscii()
     for pieceType in PieceType:
       if pieceSymbols[pieceType] == lower:
         let color = if symbol[0] in {'A'..'Z'}: White else: Black
-        return ok(Piece(pieceType: pieceType, color: color))
-  return err("invalid piece symbol: " & symbol)
+        return some(Piece(pieceType: pieceType, color: color))
+
+  return none(Piece)
 
 func hash*(piece: Piece): Hash =
   hash(ord(piece.pieceType) * 2 + ord(piece.color))
