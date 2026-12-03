@@ -768,9 +768,9 @@ func fromChess960(board: Board, chess960: bool, fromSquare, toSquare: Square,
   Move(fromSquare: fromSquare, toSquare: toSquare, promotion: promotion,
        drop: drop)
 
-func fromChess960(board: Board, fromSquare, toSquare: Square,
-                  promotion: Option[PieceType] = none(PieceType),
-                  drop: Option[PieceType] = none(PieceType)): Move =
+func fromChess960*(board: Board, fromSquare, toSquare: Square,
+                   promotion: Option[PieceType] = none(PieceType),
+                   drop: Option[PieceType] = none(PieceType)): Move =
   ## Normalizes a move between the king and a rook using the notation mode of
   ## the board.
   fromChess960(board, board.chess960, fromSquare, toSquare, promotion, drop)

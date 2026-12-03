@@ -19,7 +19,7 @@ change.
 Requirements: Nim >= 2.4.0, Nimble.
 
 ```bash
-nimble test                              # all test files (18)
+nimble test                              # all test files (19)
 nim c -r tests/tboard.nim                # a single suite
 
 # Perft benchmark (release build recommended)
@@ -101,6 +101,12 @@ Board:
 EPD: `EpdValueKind`, `EpdValue`, `EpdOperations` (an `OrderedTable`),
 `epdValue(...)`, `epd(operations, ...)`, `setEpd`, `Board.fromEpd`.
 
+Polyglot (`nimblechess/polyglot`): `polyglotHash`, `PolyglotEntry`,
+`PolyglotBook`, `parsePolyglotBook`, `openPolyglotBook`, `len`, `[]`,
+`findAll`, `find`, `choice`, `weightedChoice`. Board-context lookups convert
+castling notation and filter illegal moves; key-only lookups return raw
+entries.
+
 ## Design decisions and invariants
 
 - **No `ref`, no inheritance.** `Board` is a flat value object. Copying a
@@ -155,6 +161,8 @@ EPD: `EpdValueKind`, `EpdValue`, `EpdOperations` (an `OrderedTable`),
 - `==` and repetition use the exact transposition key (pieces, turn, clean
   castling rights, legal EP square), **not** the Zobrist hash. Do not wire the
   search hash into `std/hashes`.
+- Polyglot uses its own 781-key table in `polyglot.nim`; `polyglotHash` is
+  unrelated to `Board.zobrist` and is only for opening books.
 - Mutating public bitboards directly (e.g. `board.pawns = ...`) bypasses the
   cache; use the provided mutators.
 
@@ -176,7 +184,7 @@ EPD: `EpdValueKind`, `EpdValue`, `EpdOperations` (an `OrderedTable`),
 
 ## Testing and validation
 
-- `nimble test` runs all 18 test files. All currently pass.
+- `nimble test` runs all 19 test files. All currently pass.
 - Perft coverage: startpos d5, Kiwipete d4, positions 3-6, plus mirrored.
   Benchmark counts and throughput are in `bench/perft.nim` (about 8.2-8.5
   Mnps on the development machine).
@@ -186,8 +194,9 @@ EPD: `EpdValueKind`, `EpdValue`, `EpdOperations` (an `OrderedTable`),
   The generators/harnesses lived in `/tmp/opencode` and
   `/tmp/opencode/boardtest/` (ephemeral) and covered: perft, Zobrist walks,
   status/material/mate (6k positions), repetition/outcome (47k plies), FEN
-  modes (5k), UCI moves (265k), SAN/LAN (31k moves), EPD (1,757), and
-  pack/unpack (916). Recreate them if behavior needs re-verification.
+  modes (5k), UCI moves (265k), SAN/LAN (31k moves), EPD (1,757),
+  pack/unpack (916), and Polyglot (2,584 cases over `performance.bin` and
+  `lasker-trap.bin`). Recreate them if behavior needs re-verification.
 - `bench/dangerous_perft` and `bench/normal_perft` are untracked binaries,
   not source.
 
@@ -212,12 +221,11 @@ Done:
 - Game end/status, FEN/Shredder/X-FEN, EPD operations, SAN/LAN, board-level
   UCI helpers, binary pack/unpack.
 - Chess960 setup and notation.
+- Polyglot hashing and opening book reading.
 - Engine protocol helpers and a demo UCI engine.
 
 Not done / planned:
 
-- **Polyglot opening books — the next planned feature** (hashing + `.bin`
-  reader; reference: `chess/polyglot.py`).
 - PGN support (`Game`, parser/writer, variations, comments, NAGs).
 - Syzygy tablebases.
 - A strong engine (search/eval/TT/time management) and asynchronous UCI.
@@ -243,8 +251,8 @@ Known caveats:
   repo before editing, then copy approved files back. `nimble test` must pass
   after every application.
 - Never delete or overwrite untracked/user-created artifacts without asking.
-  `bench/`, `examples/uci_engine`, `tests/tpack.nim`, `AGENT.md`, and
-  `htmldocs/` are currently untracked.
+  Check `git status` for the current untracked files; they include benchmark
+  binaries, compiled examples, generated docs, and the owner's scratch files.
 - The repository owner decides what to commit. Do not stage or commit files
   unless explicitly asked.
 - When changing dependency declarations, regenerate `nimble.lock`.
