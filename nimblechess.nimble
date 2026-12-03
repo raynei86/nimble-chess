@@ -1,6 +1,6 @@
 # Package
 
-version       = "0.1.0"
+version       = "1.2.0"
 author        = "Lihui Zhang"
 description   = "A nimble python-chess"
 license       = "MIT"
