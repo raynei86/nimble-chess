@@ -1,2 +1,2 @@
-import ./engine/[errors, score, options]
-export errors, score, options
+import ./engine/[errors, score, options, limit]
+export errors, score, options, limit
