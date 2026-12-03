@@ -11,3 +11,4 @@ srcDir        = "src"
 
 requires "nim >= 2.4.0"
 requires "results >= 0.5.1"
+requires "regex >= 0.27.0"

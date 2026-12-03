@@ -1,6 +1,7 @@
 ## A chess board with game state, rules and a move stack.
 
 import std/[bitops, options, parseutils, strutils]
+import regex
 import ./baseboard
 import ./move
 import ./status
@@ -10,6 +11,16 @@ export baseboard, move, status, outcome
 
 const startingFen* = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
   ## The FEN for the standard chess starting position.
+
+type
+  EnPassantMode* {.pure.} = enum
+    ## How en passant squares are included in FEN and EPD output.
+    Legal
+      ## Include the en passant square only if the capture is legal.
+    Fen
+      ## Include the en passant square after every double pawn push.
+    Xfen
+      ## Include the en passant square if the capture is pseudo-legal.
 
 type
   Board* = object
@@ -714,12 +725,12 @@ func setChess960Pos*(board: var Board, scharnagl: int) =
   clearStack(board)
   board.zobristHash = computeZobrist(board)
 
-func fromChess960(board: Board, fromSquare, toSquare: Square,
+func fromChess960(board: Board, chess960: bool, fromSquare, toSquare: Square,
                   promotion: Option[PieceType] = none(PieceType),
                   drop: Option[PieceType] = none(PieceType)): Move =
   ## Normalizes a move between the king and a rook to standard castling
-  ## notation, if not playing Chess960.
-  if not board.chess960 and promotion.isNone and drop.isNone:
+  ## notation, if `chess960` is false.
+  if not chess960 and promotion.isNone and drop.isNone:
     if fromSquare == Square.E1 and (board.kings and bbE1) != bbEmpty:
       if toSquare == Square.H1:
         return Move(fromSquare: Square.E1, toSquare: Square.G1)
@@ -733,6 +744,13 @@ func fromChess960(board: Board, fromSquare, toSquare: Square,
 
   Move(fromSquare: fromSquare, toSquare: toSquare, promotion: promotion,
        drop: drop)
+
+func fromChess960(board: Board, fromSquare, toSquare: Square,
+                  promotion: Option[PieceType] = none(PieceType),
+                  drop: Option[PieceType] = none(PieceType)): Move =
+  ## Normalizes a move between the king and a rook using the notation mode of
+  ## the board.
+  fromChess960(board, board.chess960, fromSquare, toSquare, promotion, drop)
 
 func toChess960(board: Board, move: Move): Move =
   ## Normalizes a castling move to the king-takes-rook notation used
@@ -1688,19 +1706,319 @@ func findMove*(board: Board, fromSquare, toSquare: Square,
     return none(Move)
   some(move)
 
-func fen*(board: Board): string =
+func epSquareFor(board: Board, mode: EnPassantMode): Option[Square] =
+  ## Gets the en passant square to include in FEN and EPD output.
+  case mode
+  of EnPassantMode.Legal:
+    if hasLegalEnPassant(board): board.epSquare else: none(Square)
+  of EnPassantMode.Fen:
+    board.epSquare
+  of EnPassantMode.Xfen:
+    if hasPseudoLegalEnPassant(board): board.epSquare else: none(Square)
+
+func epd*(board: Board, shredder = false,
+          enPassant = EnPassantMode.Legal, promoted = false): string =
+  ## Gets the position part of an EPD, without the move counters.
+  ##
+  ## By default only fully legal en passant squares are included. Pass
+  ## `EnPassantMode.Fen` to always include the en passant square after a
+  ## double pawn push, or `EnPassantMode.Xfen` to include it if the capture
+  ## is pseudo-legal.
+  ##
+  ## If `shredder` is true, castling rights are encoded by the file of the
+  ## rook, like `HAha`, instead of `KQkq`. If `promoted` is true, promoted
+  ## pieces are marked with `~`.
+  let ep = epSquareFor(board, enPassant)
+  @[
+    boardFen(board, promoted),
+    (if board.turn == Color.White: "w" else: "b"),
+    (if shredder: castlingShredderFen(board) else: castlingXfen(board)),
+    (if ep.isSome: squareName(ep.get) else: "-"),
+  ].join(" ")
+
+func fen*(board: Board, shredder = false,
+          enPassant = EnPassantMode.Legal, promoted = false): string =
   ## Gets a FEN representation of the position.
   ##
-  ## Only fully legal en passant squares are included.
+  ## By default only fully legal en passant squares are included. See `epd`
+  ## for the formatting options.
+  @[
+    epd(board, shredder, enPassant, promoted),
+    $board.halfmoveClock,
+    $board.fullmoveNumber,
+  ].join(" ")
+
+func shredderFen*(board: Board, enPassant = EnPassantMode.Legal,
+                  promoted = false): string =
+  ## Gets a FEN representation with castling rights encoded by the file of
+  ## the rook, like `HAha`.
+  fen(board, shredder = true, enPassant = enPassant, promoted = promoted)
+
+func uci*(board: Board, move: Move, chess960: bool): string =
+  ## Gets the UCI notation of the move.
+  ##
+  ## If `chess960` is true, castling moves are encoded as king-takes-rook.
+  let move = toChess960(board, move)
+  fromChess960(board, chess960, move.fromSquare, move.toSquare,
+               move.promotion, move.drop).uci
+
+func uci*(board: Board, move: Move): string =
+  ## Gets the UCI notation of the move in the notation mode of the board.
+  uci(board, move, board.chess960)
+
+func parseUci*(board: Board, uci: string): Result[Move, string] =
+  ## Parses a UCI move in the context of the position.
+  ##
+  ## Both standard and Chess960 castling notation are accepted. Returns an
+  ## error if the move is syntactically invalid or illegal.
+  let parsed = Move.fromUci(uci)
+  if parsed.isNone:
+    return err("invalid uci: " & uci)
+
+  let move = parsed.get
+  if move.isNull:
+    return ok(move)
+
+  let candidate = toChess960(board, move)
+  let normalized = fromChess960(board, board.chess960, candidate.fromSquare,
+    candidate.toSquare, candidate.promotion, candidate.drop)
+  if not isLegal(board, normalized):
+    return err("illegal uci: " & uci & " in " & board.fen)
+  ok(normalized)
+
+func pushUci*(board: var Board, uci: string): Result[Move, string] =
+  ## Parses a UCI move, pushes it onto the move stack and returns it.
+  ##
+  ## Returns an error and leaves the board unchanged if the move is invalid or
+  ## illegal.
+  let move = ? board.parseUci(uci)
+  board.push(move)
+  ok(move)
+
+const sanRegex = re2(r"^([NBKRQ])?([a-h])?([1-8])?[\-x]?([a-h][1-8])(=?[nbrqkNBRQK])?[\+#]?\z")
+
+func groupText(s: string, m: RegexMatch2, i: int): string =
+  ## Gets the text of a capture group, or an empty string if it did not
+  ## participate in the match.
+  let bounds = regex.group(m, i)
+  if bounds.a > bounds.b: "" else: s[bounds]
+
+func pieceTypeFromLetter(c: char): Option[PieceType] =
+  ## Gets the piece type for a SAN piece or promotion letter.
+  case c.toUpperAscii
+  of 'N': some(PieceType.Knight)
+  of 'B': some(PieceType.Bishop)
+  of 'R': some(PieceType.Rook)
+  of 'Q': some(PieceType.Queen)
+  of 'K': some(PieceType.King)
+  else: none(PieceType)
+
+func algebraicWithoutSuffix(board: Board, move: Move, long: bool): string =
+  if move.drop.isSome:
+    let dropped = move.drop.get
+    let symbol =
+      if dropped == PieceType.Pawn: ""
+      else: pieceSymbol(dropped).toUpperAscii
+    return symbol & "@" & squareName(move.toSquare)
+
+  # Castling.
+  if isCastling(board, move):
+    if squareFile(move.toSquare) < squareFile(move.fromSquare):
+      return "O-O-O"
+    return "O-O"
+
+  let pieceType = pieceTypeAt(board, move.fromSquare)
+  doAssert pieceType.isSome,
+    "san and lan expect a pseudo-legal or null move, but got " & move.uci &
+    " in " & board.fen
+
+  let capture = isCapture(board, move)
+  if pieceType.get != PieceType.Pawn:
+    result.add(pieceSymbol(pieceType.get).toUpperAscii)
+
+  if long:
+    result.add(squareName(move.fromSquare))
+  elif pieceType.get != PieceType.Pawn:
+    # Disambiguate against other legal moves of the same piece type to the
+    # same square.
+    var others = bbEmpty
+    let fromMask = piecesMask(board, pieceType.get, board.turn) and
+      not bbSquares[move.fromSquare]
+    for candidate in generateLegalMoves(board, fromMask,
+                                        bbSquares[move.toSquare]):
+      others = others or bbSquares[candidate.fromSquare]
+
+    if others != bbEmpty:
+      var row = false
+      var column = false
+      if (others and bbRanks[squareRank(move.fromSquare)]) != bbEmpty:
+        column = true
+      if (others and bbFiles[squareFile(move.fromSquare)]) != bbEmpty:
+        row = true
+      else:
+        column = true
+      if column:
+        result.add(fileName(squareFile(move.fromSquare)))
+      if row:
+        result.add(rankName(squareRank(move.fromSquare)))
+  elif capture:
+    result.add(fileName(squareFile(move.fromSquare)))
+
+  if capture:
+    result.add("x")
+  elif long:
+    result.add("-")
+
+  result.add(squareName(move.toSquare))
+  if move.promotion.isSome:
+    result.add("=" & pieceSymbol(move.promotion.get).toUpperAscii)
+
+func algebraic(board: Board, move: Move, long: bool): string =
+  if move.isNull:
+    return "--"
+
+  result = algebraicWithoutSuffix(board, move, long)
+
+  var copy = board
+  copy.push(move)
+  if copy.isCheck:
+    result.add(if copy.isCheckmate: "#" else: "+")
+
+func san*(board: Board, move: Move): string =
+  ## Gets the standard algebraic notation of the move in the context of the
+  ## position.
+  ##
+  ## The move must be pseudo-legal or a null move.
+  algebraic(board, move, long = false)
+
+func lan*(board: Board, move: Move): string =
+  ## Gets the long algebraic notation of the move in the context of the
+  ## position.
+  ##
+  ## The move must be pseudo-legal or a null move.
+  algebraic(board, move, long = true)
+
+func parseSan*(board: Board, san: string): Result[Move, string] =
+  ## Parses a move in standard algebraic notation in the context of the
+  ## position.
+  ##
+  ## Returns an error if the notation is invalid, ambiguous or illegal.
+  # Castling.
+  if san in ["O-O", "O-O+", "O-O#", "0-0", "0-0+", "0-0#"]:
+    for move in generateCastlingMoves(board):
+      if isKingsideCastling(board, move):
+        return ok(move)
+    return err("illegal san: " & san & " in " & board.fen)
+
+  if san in ["O-O-O", "O-O-O+", "O-O-O#", "0-0-0", "0-0-0+", "0-0-0#"]:
+    for move in generateCastlingMoves(board):
+      if isQueensideCastling(board, move):
+        return ok(move)
+    return err("illegal san: " & san & " in " & board.fen)
+
+  # Null moves.
+  if san in ["--", "Z0", "0000", "@@@@"]:
+    return ok(Move.null)
+
+  var m = RegexMatch2()
+  if not regex.match(san, sanRegex, m):
+    if ',' in san:
+      return err("unsupported multi-leg move: " & san)
+    return err("invalid san: " & san)
+
+  let piecePart = groupText(san, m, 0)
+  let filePart = groupText(san, m, 1)
+  let rankPart = groupText(san, m, 2)
+  let toPart = groupText(san, m, 3)
+  let promotionPart = groupText(san, m, 4)
+
+  let toSquare = parseSquare(toPart).get
+
+  var promotion = none(PieceType)
+  if promotionPart.len > 0:
+    promotion = pieceTypeFromLetter(promotionPart[^1])
+
+  var pieceType = none(PieceType)
+  var fromFile = none(FileIndex)
+  var fromRank = none(RankIndex)
+  if piecePart.len > 0:
+    pieceType = pieceTypeFromLetter(piecePart[0])
+  if filePart.len > 0:
+    fromFile = some(FileIndex(ord(filePart[0]) - ord('a')))
+  if rankPart.len > 0:
+    fromRank = some(RankIndex(ord(rankPart[0]) - ord('1')))
+
+  # Fully specified moves, even if they are not pawn moves, including
+  # castling moves.
+  if pieceType.isNone and fromFile.isSome and fromRank.isSome:
+    let fromSquare = square(fromFile.get, fromRank.get)
+    let move = findMove(board, fromSquare, toSquare, promotion)
+    if move.isNone:
+      return err("illegal san: " & san & " in " & board.fen)
+    if move.get.promotion != promotion:
+      return err("missing promotion piece type: " & san & " in " & board.fen)
+    return ok(move.get)
+
+  var fromMask = bbAll
+  if fromFile.isSome:
+    fromMask = fromMask and bbFiles[fromFile.get]
+  if fromRank.isSome:
+    fromMask = fromMask and bbRanks[fromRank.get]
+  let toMask = bbSquares[toSquare] and not board.occupiedCo[board.turn]
+
+  if pieceType.isSome:
+    fromMask = fromMask and piecesMask(board, pieceType.get, board.turn)
+  else:
+    fromMask = fromMask and board.pawns
+    # Do not allow pawn captures if the file is not specified.
+    if fromFile.isNone:
+      fromMask = fromMask and bbFiles[squareFile(toSquare)]
+
+  var matched = none(Move)
+  for move in generateLegalMoves(board, fromMask, toMask):
+    if move.promotion != promotion:
+      continue
+    if matched.isSome:
+      return err("ambiguous san: " & san & " in " & board.fen)
+    matched = some(move)
+
+  if matched.isNone:
+    return err("illegal san: " & san & " in " & board.fen)
+  ok(matched.get)
+
+func pushSan*(board: var Board, san: string): Result[Move, string] =
+  ## Parses a move in standard algebraic notation, pushes it onto the move
+  ## stack and returns it.
+  ##
+  ## Returns an error and leaves the board unchanged if the notation is
+  ## invalid, ambiguous or illegal.
+  let move = ? board.parseSan(san)
+  board.push(move)
+  ok(move)
+
+func variationSan*(board: Board,
+                   moves: openArray[Move]): Result[string, string] =
+  ## Formats a variation in standard algebraic notation, including move
+  ## numbers.
+  ##
+  ## Returns an error if a move is illegal.
+  var position = board
+  clearStack(position)
   var parts: seq[string]
-  parts.add(boardFen(board))
-  parts.add(if board.turn == Color.White: "w" else: "b")
-  parts.add(castlingXfen(board))
-  parts.add(
-    if hasLegalEnPassant(board): squareName(board.epSquare.get) else: "-")
-  parts.add($board.halfmoveClock)
-  parts.add($board.fullmoveNumber)
-  parts.join(" ")
+  for move in moves:
+    if not isLegal(position, move):
+      return err("illegal move " & move.uci & " in " & position.fen)
+
+    let notation = san(position, move)
+    if position.turn == Color.White:
+      parts.add($position.fullmoveNumber & ". " & notation)
+    elif parts.len == 0:
+      parts.add($position.fullmoveNumber & "... " & notation)
+    else:
+      parts.add(notation)
+    position.push(move)
+
+  ok(parts.join(" "))
 
 func setFen*(board: var Board, fen: string): Result[void, string] =
   ## Parses a FEN and sets up the position.
