@@ -6,3 +6,6 @@ build/
 # Binaries built next to sources by direct `nim c` invocations
 /src/nimblechess/*
 !/src/nimblechess/*.nim
+nimble.develop
+nimble.paths
+nimbledeps

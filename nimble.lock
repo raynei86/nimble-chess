@@ -1,0 +1,53 @@
+{
+  "version": 2,
+  "packages": {
+    "nim": {
+      "version": "2.4.0",
+      "vcsRevision": "9f7a33f40ed5976a13e9ba56b556c7c3e4d19e9a",
+      "url": "https://github.com/nim-lang/Nim.git",
+      "downloadMethod": "git",
+      "dependencies": [],
+      "checksums": {
+        "sha1": "e4e638a20c4650cc6b463f8b19f5009db3a916b5"
+      }
+    },
+    "results": {
+      "version": "0.5.1",
+      "vcsRevision": "df8113dda4c2d74d460a8fa98252b0b771bf1f27",
+      "url": "https://github.com/arnetheduck/nim-results",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim"
+      ],
+      "checksums": {
+        "sha1": "a9c011f74bc9ed5c91103917b9f382b12e82a9e7"
+      }
+    },
+    "unicodedb": {
+      "version": "0.14.1",
+      "vcsRevision": "b70aac15a3fdc7647997bd6cd10bccd8b2c00e54",
+      "url": "https://github.com/nitely/nim-unicodedb",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim"
+      ],
+      "checksums": {
+        "sha1": "a9dc8cfd3c0546957d1a99d2c6ace8fc5034f330"
+      }
+    },
+    "regex": {
+      "version": "0.27.0",
+      "vcsRevision": "a0f1df6a6512340df9ababe59f55140c94a2200f",
+      "url": "https://github.com/nitely/nim-regex",
+      "downloadMethod": "git",
+      "dependencies": [
+        "nim",
+        "unicodedb"
+      ],
+      "checksums": {
+        "sha1": "30f7499a12c2a25a58591a4ace638afc843b37e0"
+      }
+    }
+  },
+  "tasks": {}
+}
