@@ -1,0 +1,1511 @@
+## A chess board with game state, rules and a move stack.
+
+import std/[bitops, options, parseutils, strutils]
+import ./baseboard
+import ./move
+import ./zobrist
+export baseboard, move
+
+const startingFen* = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+  ## The FEN for the standard chess starting position.
+
+type
+  Board* = object
+    ## A chess board with turn, castling rights, an en passant square,
+    ## move counters, a move stack and the standard chess rules.
+    ##
+    ## The default value of a `Board` is an empty board with black to move.
+    ## Use `initBoard` for a usable board.
+    pawns*: Bitboard
+    knights*: Bitboard
+    bishops*: Bitboard
+    rooks*: Bitboard
+    queens*: Bitboard
+    kings*: Bitboard
+    occupiedCo*: array[Color, Bitboard]
+    occupied*: Bitboard
+    promoted*: Bitboard
+    turn*: Color
+    castlingRights*: Bitboard
+    epSquare*: Option[Square]
+    halfmoveClock*: int
+    fullmoveNumber*: int
+    chess960*: bool
+    moveStack*: seq[Move]
+    stack: seq[BoardState]
+    zobristHash: uint64
+
+  BoardState = object
+    ## A snapshot of the state before a move, used to undo it.
+    pawns, knights, bishops, rooks, queens, kings: Bitboard
+    occupiedWhite, occupiedBlack, occupied, promoted: Bitboard
+    turn: Color
+    castlingRights: Bitboard
+    epSquare: Option[Square]
+    halfmoveClock: int
+    fullmoveNumber: int
+    zobristHash: uint64
+
+func save(board: Board): BoardState =
+  result.pawns = board.pawns
+  result.knights = board.knights
+  result.bishops = board.bishops
+  result.rooks = board.rooks
+  result.queens = board.queens
+  result.kings = board.kings
+  result.occupiedWhite = board.occupiedCo[Color.White]
+  result.occupiedBlack = board.occupiedCo[Color.Black]
+  result.occupied = board.occupied
+  result.promoted = board.promoted
+  result.turn = board.turn
+  result.castlingRights = board.castlingRights
+  result.epSquare = board.epSquare
+  result.halfmoveClock = board.halfmoveClock
+  result.fullmoveNumber = board.fullmoveNumber
+  result.zobristHash = board.zobristHash
+
+func restore(board: var Board, state: BoardState) =
+  board.pawns = state.pawns
+  board.knights = state.knights
+  board.bishops = state.bishops
+  board.rooks = state.rooks
+  board.queens = state.queens
+  board.kings = state.kings
+  board.occupiedCo[Color.White] = state.occupiedWhite
+  board.occupiedCo[Color.Black] = state.occupiedBlack
+  board.occupied = state.occupied
+  board.promoted = state.promoted
+  board.turn = state.turn
+  board.castlingRights = state.castlingRights
+  board.epSquare = state.epSquare
+  board.halfmoveClock = state.halfmoveClock
+  board.fullmoveNumber = state.fullmoveNumber
+  board.zobristHash = state.zobristHash
+
+func base(board: Board): BaseBoard =
+  ## Gets the piece placement of the board as a `BaseBoard`.
+  result.pawns = board.pawns
+  result.knights = board.knights
+  result.bishops = board.bishops
+  result.rooks = board.rooks
+  result.queens = board.queens
+  result.kings = board.kings
+  result.occupiedCo = board.occupiedCo
+  result.occupied = board.occupied
+  result.promoted = board.promoted
+
+func setBase(board: var Board, placement: BaseBoard) =
+  board.pawns = placement.pawns
+  board.knights = placement.knights
+  board.bishops = placement.bishops
+  board.rooks = placement.rooks
+  board.queens = placement.queens
+  board.kings = placement.kings
+  board.occupiedCo = placement.occupiedCo
+  board.occupied = placement.occupied
+  board.promoted = placement.promoted
+
+func epZobristContribution(board: Board): uint64 =
+  ## The en passant contribution to the hash, included only if a pawn could
+  ## pseudo-legally capture en passant.
+  if board.epSquare.isSome:
+    let epSquare = board.epSquare.get
+    let capturers = board.pawns and board.occupiedCo[board.turn] and
+      bbPawnAttacks[opponent(board.turn)][epSquare]
+    if (bbSquares[epSquare] and board.occupied) == 0 and capturers != bbEmpty:
+      return zobristEpKeys[squareFile(epSquare)]
+  0'u64
+
+func computeZobrist*(board: Board): uint64 =
+  ## Computes the Zobrist hash of the position from scratch.
+  let placement = base(board)
+  for color in Color:
+    for pieceType in PieceType:
+      for square in scanForward(piecesMask(placement, pieceType, color)):
+        result = result xor zobristPieceKeys[color][pieceType][square]
+  if board.turn == Color.Black:
+    result = result xor zobristTurnKey
+  for square in scanForward(board.castlingRights):
+    result = result xor zobristCastlingKeys[square]
+  result = result xor epZobristContribution(board)
+
+func zobrist*(board: Board): uint64 =
+  ## Gets the incrementally maintained Zobrist hash of the position.
+  ##
+  ## The hash includes the side to move, the raw castling rights and the en
+  ## passant file if a pawn could pseudo-legally capture en passant. It is
+  ## maintained by `push` and `pop` and by the provided mutators, so do not
+  ## modify the board fields directly.
+  board.zobristHash
+
+func initBoard*(chess960 = false): Board =
+  ## Creates a board in the standard starting position.
+  setBase(result, initBaseBoard())
+  result.turn = Color.White
+  result.castlingRights = bbCorners
+  result.fullmoveNumber = 1
+  result.chess960 = chess960
+  result.zobristHash = computeZobrist(result)
+
+func initEmptyBoard*(chess960 = false): Board =
+  ## Creates an empty board with white to move.
+  result.turn = Color.White
+  result.fullmoveNumber = 1
+  result.chess960 = chess960
+  result.zobristHash = computeZobrist(result)
+
+func clearStack*(board: var Board) =
+  ## Clears the move stack.
+  board.moveStack = @[]
+  board.stack = @[]
+
+func resetBoard*(board: var Board) =
+  ## Puts the pieces back in the starting position and clears the move stack.
+  setBase(board, initBaseBoard())
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+
+func clearBoard*(board: var Board) =
+  ## Removes all pieces from the board and clears the move stack.
+  setBase(board, BaseBoard())
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+
+func reset*(board: var Board) =
+  ## Restores the starting position.
+  board.turn = Color.White
+  board.castlingRights = bbCorners
+  board.epSquare = none(Square)
+  board.halfmoveClock = 0
+  board.fullmoveNumber = 1
+  resetBoard(board)
+
+func clear*(board: var Board) =
+  ## Clears the board. White to move, no castling rights, counters reset.
+  ##
+  ## In order to be in a valid state, at least kings need to be put back on
+  ## the board.
+  board.turn = Color.White
+  board.castlingRights = bbEmpty
+  board.epSquare = none(Square)
+  board.halfmoveClock = 0
+  board.fullmoveNumber = 1
+  clearBoard(board)
+
+func root*(board: Board): Board =
+  ## Gets a copy of the root position, without the move stack.
+  if board.stack.len > 0:
+    result = initEmptyBoard(board.chess960)
+    restore(result, board.stack[0])
+  else:
+    result = board
+    clearStack(result)
+
+func ply*(board: Board): int =
+  ## Gets the number of half-moves since the start of the game, as indicated
+  ## by `fullmoveNumber` and `turn`.
+  2 * (board.fullmoveNumber - 1) + (if board.turn == Color.Black: 1 else: 0)
+
+func pieceCount*(board: Board): int = pieceCount(base(board))
+
+func piecesMask*(board: Board, pieceType: PieceType,
+                 color: Color): Bitboard =
+  piecesMask(base(board), pieceType, color)
+
+func pieces*(board: Board, pieceType: PieceType, color: Color): SquareSet =
+  pieces(base(board), pieceType, color)
+
+func pieceTypeAt*(board: Board, square: Square): Option[PieceType] =
+  pieceTypeAt(base(board), square)
+
+func colorAt*(board: Board, square: Square): Option[Color] =
+  colorAt(base(board), square)
+
+func pieceAt*(board: Board, square: Square): Option[Piece] =
+  pieceAt(base(board), square)
+
+func king*(board: Board, color: Color): Option[Square] =
+  king(base(board), color)
+
+func attacksMask*(board: Board, square: Square): Bitboard =
+  attacksMask(base(board), square)
+
+func attacks*(board: Board, square: Square): SquareSet =
+  attacks(base(board), square)
+
+func attackersMask*(board: Board, color: Color, square: Square,
+                    occupied: Bitboard): Bitboard =
+  attackersMask(base(board), color, square, occupied)
+
+func attackersMask*(board: Board, color: Color, square: Square): Bitboard =
+  attackersMask(base(board), color, square)
+
+func attackers*(board: Board, color: Color, square: Square): SquareSet =
+  attackers(base(board), color, square)
+
+func attackers*(board: Board, color: Color, square: Square,
+                occupied: Bitboard): SquareSet =
+  attackers(base(board), color, square, occupied)
+
+func isAttackedBy*(board: Board, color: Color, square: Square): bool =
+  isAttackedBy(base(board), color, square)
+
+func isAttackedBy*(board: Board, color: Color, square: Square,
+                   occupied: Bitboard): bool =
+  isAttackedBy(base(board), color, square, occupied)
+
+func pinMask*(board: Board, color: Color, square: Square): Bitboard =
+  pinMask(base(board), color, square)
+
+func pin*(board: Board, color: Color, square: Square): SquareSet =
+  pin(base(board), color, square)
+
+func isPinned*(board: Board, color: Color, square: Square): bool =
+  isPinned(base(board), color, square)
+
+func boardFen*(board: Board, promoted = false): string =
+  boardFen(base(board), promoted)
+
+func chess960Pos*(board: Board): Option[int] =
+  chess960Pos(base(board))
+
+func `$`*(board: Board): string =
+  $base(board)
+
+func unicode*(board: Board, invertColor = false, borders = false,
+              emptySquare = "⭘", orientation = Color.White): string =
+  unicode(base(board), invertColor, borders, emptySquare, orientation)
+
+iterator pieceMap*(board: Board, mask: Bitboard = bbAll):
+    tuple[square: Square, piece: Piece] =
+  ## Yields the pieces on the board with their squares, from high to low.
+  for square in scanReversed(board.occupied and mask):
+    yield (square, pieceAt(board, square).get)
+
+func isVariantEnd*(board: Board): bool =
+  ## Checks if the game is over by a variant rule. Always false for
+  ## standard chess.
+  false
+
+func isVariantLoss*(board: Board): bool = false
+
+func isVariantWin*(board: Board): bool = false
+
+func isVariantDraw*(board: Board): bool = false
+
+func cleanCastling(board: Board, chess960: bool): Bitboard =
+  let castling = board.castlingRights and board.rooks
+  var whiteCastling = castling and bbRank1 and board.occupiedCo[Color.White]
+  var blackCastling = castling and bbRank8 and board.occupiedCo[Color.Black]
+
+  if not chess960:
+    # The rooks must be on a1, h1, a8 or h8, and the kings on e1 or e8.
+    whiteCastling = whiteCastling and (bbA1 or bbH1)
+    blackCastling = blackCastling and (bbA8 or bbH8)
+
+    if king(board, Color.White) != some(Square.E1):
+      whiteCastling = bbEmpty
+    if king(board, Color.Black) != some(Square.E8):
+      blackCastling = bbEmpty
+
+    return whiteCastling or blackCastling
+
+  # There must be a unique king on the back rank.
+  let whiteKing = king(board, Color.White)
+  let blackKing = king(board, Color.Black)
+  let whiteKingBit =
+    if whiteKing.isSome and squareRank(whiteKing.get) == 0:
+      fastLog2(bbSquares[whiteKing.get])
+    else:
+      -1
+  let blackKingBit =
+    if blackKing.isSome and squareRank(blackKing.get) == 7:
+      fastLog2(bbSquares[blackKing.get])
+    else:
+      -1
+
+  if whiteKingBit < 0:
+    whiteCastling = bbEmpty
+  if blackKingBit < 0:
+    blackCastling = bbEmpty
+
+  # There are only two ways of castling, a-side and h-side, and the king
+  # must be between the rooks.
+  var whiteASide = whiteCastling and (0'u64 - whiteCastling)
+  var whiteHSide =
+    if whiteCastling != bbEmpty: bbSquares[Square(fastLog2(whiteCastling))]
+    else: bbEmpty
+
+  if whiteASide != bbEmpty and fastLog2(whiteASide) > whiteKingBit:
+    whiteASide = bbEmpty
+  if whiteHSide != bbEmpty and fastLog2(whiteHSide) < whiteKingBit:
+    whiteHSide = bbEmpty
+
+  var blackASide = blackCastling and (0'u64 - blackCastling)
+  var blackHSide =
+    if blackCastling != bbEmpty: bbSquares[Square(fastLog2(blackCastling))]
+    else: bbEmpty
+
+  if blackASide != bbEmpty and fastLog2(blackASide) > blackKingBit:
+    blackASide = bbEmpty
+  if blackHSide != bbEmpty and fastLog2(blackHSide) < blackKingBit:
+    blackHSide = bbEmpty
+
+  blackASide or blackHSide or whiteASide or whiteHSide
+
+func cleanCastlingRights*(board: Board): Bitboard =
+  ## Gets valid castling rights filtered from `castlingRights`.
+  ##
+  ## While the move stack is not empty, `castlingRights` are assumed to have
+  ## been validated already.
+  if board.stack.len > 0:
+    board.castlingRights
+  else:
+    cleanCastling(board, board.chess960)
+
+func hasCastlingRights*(board: Board, color: Color): bool =
+  ## Checks if the given side has castling rights.
+  let backrank = if color == Color.White: bbRank1 else: bbRank8
+  (cleanCastlingRights(board) and backrank) != bbEmpty
+
+func hasKingsideCastlingRights*(board: Board, color: Color): bool =
+  ## Checks if the given side has kingside (h-side) castling rights.
+  let backrank = if color == Color.White: bbRank1 else: bbRank8
+  let kingMask = board.kings and board.occupiedCo[color] and backrank
+  if kingMask == bbEmpty:
+    return false
+
+  var castlingRights = cleanCastlingRights(board) and backrank
+  while castlingRights != bbEmpty:
+    let rook = castlingRights and (0'u64 - castlingRights)
+    if rook > kingMask:
+      return true
+    castlingRights = castlingRights and (castlingRights - 1)
+
+  false
+
+func hasQueensideCastlingRights*(board: Board, color: Color): bool =
+  ## Checks if the given side has queenside (a-side) castling rights.
+  let backrank = if color == Color.White: bbRank1 else: bbRank8
+  let kingMask = board.kings and board.occupiedCo[color] and backrank
+  if kingMask == bbEmpty:
+    return false
+
+  var castlingRights = cleanCastlingRights(board) and backrank
+  while castlingRights != bbEmpty:
+    let rook = castlingRights and (0'u64 - castlingRights)
+    if rook < kingMask:
+      return true
+    castlingRights = castlingRights and (castlingRights - 1)
+
+  false
+
+func hasChess960CastlingRights*(board: Board): bool =
+  ## Checks if there are castling rights that are only possible in Chess960.
+  let castling = cleanCastling(board, true)
+
+  # Standard chess castling rights can only be on the standard
+  # starting rook squares.
+  if (castling and not bbCorners) != bbEmpty:
+    return true
+
+  # If there are any castling rights in standard chess, the king must be
+  # on e1 or e8.
+  if (castling and bbRank1) != bbEmpty and
+      (board.occupiedCo[Color.White] and board.kings and bbE1) == bbEmpty:
+    return true
+  if (castling and bbRank8) != bbEmpty and
+      (board.occupiedCo[Color.Black] and board.kings and bbE8) == bbEmpty:
+    return true
+
+  false
+
+func validCastlingFen(castlingFen: string): bool =
+  if castlingFen == "-":
+    return true
+
+  var upper = 0
+  var lower = 0
+  var seenLower = false
+  for c in castlingFen:
+    if c in {'K', 'Q'} or c in {'A'..'H'}:
+      if seenLower:
+        return false
+      inc upper
+    elif c in {'k', 'q'} or c in {'a'..'h'}:
+      seenLower = true
+      inc lower
+    else:
+      return false
+    if upper > 2 or lower > 2:
+      return false
+
+  upper + lower > 0
+
+func setCastlingFenUnchecked(board: var Board,
+                             castlingFen: string): Result[void, string] =
+  if castlingFen == "" or castlingFen == "-":
+    board.castlingRights = bbEmpty
+    return ok()
+
+  if not validCastlingFen(castlingFen):
+    return err("invalid castling fen: " & castlingFen)
+
+  board.castlingRights = bbEmpty
+
+  for flag in castlingFen:
+    let color = if flag in {'A'..'Z'}: Color.White else: Color.Black
+    let backrank = if color == Color.White: bbRank1 else: bbRank8
+    let rooks = board.occupiedCo[color] and board.rooks and backrank
+    let kingSquare = king(board, color)
+
+    if flag in {'q', 'Q'}:
+      # Select the leftmost rook.
+      if kingSquare.isSome and rooks != bbEmpty and
+          lsb(rooks).get < kingSquare.get:
+        board.castlingRights =
+          board.castlingRights or (rooks and (0'u64 - rooks))
+      else:
+        board.castlingRights = board.castlingRights or (bbFileA and backrank)
+    elif flag in {'k', 'K'}:
+      # Select the rightmost rook.
+      let rook = msb(rooks)
+      if kingSquare.isSome and rook.isSome and kingSquare.get < rook.get:
+        board.castlingRights = board.castlingRights or bbSquares[rook.get]
+      else:
+        board.castlingRights = board.castlingRights or (bbFileH and backrank)
+    else:
+      # A file letter selects the rook on that file.
+      let file = ord(flag.toLowerAscii) - ord('a')
+      board.castlingRights =
+        board.castlingRights or (bbFiles[FileIndex(file)] and backrank)
+
+  board.zobristHash = computeZobrist(board)
+  ok()
+
+func setCastlingFen*(board: var Board, castlingFen: string): Result[void, string] =
+  ## Sets the castling rights from a string in FEN notation, like `Qqk` or
+  ## `HAha`, and clears the move stack.
+  ? setCastlingFenUnchecked(board, castlingFen)
+  clearStack(board)
+  ok()
+
+func castlingShredderFen*(board: Board): string =
+  ## Gets the castling part of a FEN in Shredder notation, like `HAha`.
+  let castling = cleanCastlingRights(board)
+  if castling == bbEmpty:
+    return "-"
+
+  var parts: seq[string]
+  for square in scanReversed(castling and bbRank1):
+    parts.add(fileName(squareFile(square)).toUpperAscii)
+  for square in scanReversed(castling and bbRank8):
+    parts.add(fileName(squareFile(square)))
+  parts.join()
+
+func castlingXfen*(board: Board): string =
+  ## Gets the castling part of a FEN in X-FEN notation, like `KQkq`.
+  var parts: seq[string]
+
+  for color in [Color.White, Color.Black]:
+    let kingSquare = king(board, color)
+    if kingSquare.isNone:
+      continue
+
+    let kingFile = squareFile(kingSquare.get)
+    let backrank = if color == Color.White: bbRank1 else: bbRank8
+
+    for rookSquare in scanReversed(cleanCastlingRights(board) and backrank):
+      let rookFile = squareFile(rookSquare)
+      let aSide = rookFile < kingFile
+
+      let otherRooks = board.occupiedCo[color] and board.rooks and backrank and
+        not bbSquares[rookSquare]
+
+      var useFileLetter = false
+      for other in scanReversed(otherRooks):
+        if (squareFile(other) < rookFile) == aSide:
+          useFileLetter = true
+          break
+
+      let ch =
+        if useFileLetter: fileName(rookFile)
+        elif aSide: "q"
+        else: "k"
+      parts.add(if color == Color.White: ch.toUpperAscii else: ch)
+
+  if parts.len > 0: parts.join() else: "-"
+
+func isEnPassant*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is an en passant capture.
+  board.epSquare == some(move.toSquare) and
+    (board.pawns and bbSquares[move.fromSquare]) != bbEmpty and
+    abs(move.toSquare.ord - move.fromSquare.ord) in {7, 9} and
+    (board.occupied and bbSquares[move.toSquare]) == bbEmpty
+
+func isCapture*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is a capture.
+  let touched = bbSquares[move.fromSquare] xor bbSquares[move.toSquare]
+  (touched and board.occupiedCo[opponent(board.turn)]) != bbEmpty or
+    isEnPassant(board, move)
+
+func isZeroing*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is a capture or pawn move.
+  let touched = bbSquares[move.fromSquare] xor bbSquares[move.toSquare]
+  (touched and board.pawns) != bbEmpty or
+    (touched and board.occupiedCo[opponent(board.turn)]) != bbEmpty or
+    move.drop == some(PieceType.Pawn)
+
+func reducesCastlingRights(board: Board, move: Move): bool =
+  let castling = cleanCastlingRights(board)
+  let touched = bbSquares[move.fromSquare] xor bbSquares[move.toSquare]
+  (touched and castling) != bbEmpty or
+    ((castling and bbRank1) != bbEmpty and
+      (touched and board.kings and board.occupiedCo[Color.White]) != bbEmpty) or
+    ((castling and bbRank8) != bbEmpty and
+      (touched and board.kings and board.occupiedCo[Color.Black]) != bbEmpty)
+
+func isCastling*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is a castling move.
+  if (board.kings and bbSquares[move.fromSquare]) != bbEmpty:
+    let diff = squareFile(move.fromSquare) - squareFile(move.toSquare)
+    return abs(diff) > 1 or
+      (board.rooks and board.occupiedCo[board.turn] and
+        bbSquares[move.toSquare]) != bbEmpty
+  false
+
+func isKingsideCastling*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is a kingside castling move.
+  isCastling(board, move) and squareFile(move.toSquare) > squareFile(move.fromSquare)
+
+func isQueensideCastling*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is a queenside castling move.
+  isCastling(board, move) and squareFile(move.toSquare) < squareFile(move.fromSquare)
+
+func checkersMask*(board: Board): Bitboard =
+  ## Gets a bitboard of the pieces currently giving check.
+  let placement = base(board)
+  for king in scanReversed(board.kings and board.occupiedCo[board.turn]):
+    result = result or attackersMask(placement, opponent(board.turn), king)
+
+func checkers*(board: Board): SquareSet =
+  ## Gets the set of pieces currently giving check.
+  SquareSet(checkersMask(board))
+
+func isCheck*(board: Board): bool =
+  ## Checks if the current side to move is in check.
+  checkersMask(board) != bbEmpty
+
+func wasIntoCheck*(board: Board): bool =
+  ## Checks if the side that made the last move was in check.
+  let kings = board.kings and board.occupiedCo[opponent(board.turn)]
+  for king in scanReversed(kings):
+    if isAttackedBy(board, board.turn, king):
+      return true
+  false
+
+func removePiece(board: var Board, square: Square): Option[PieceType] =
+  ## Removes the piece from a square, without touching the move stack.
+  let mask = bbSquares[square]
+
+  if (board.occupied and mask) == 0:
+    return none(PieceType)
+
+  let color =
+    if (board.occupiedCo[Color.White] and mask) != 0: Color.White
+    else: Color.Black
+
+  var pieceType: PieceType
+  if (board.pawns and mask) != 0:
+    board.pawns = board.pawns and not mask
+    pieceType = PieceType.Pawn
+  elif (board.knights and mask) != 0:
+    board.knights = board.knights and not mask
+    pieceType = PieceType.Knight
+  elif (board.bishops and mask) != 0:
+    board.bishops = board.bishops and not mask
+    pieceType = PieceType.Bishop
+  elif (board.rooks and mask) != 0:
+    board.rooks = board.rooks and not mask
+    pieceType = PieceType.Rook
+  elif (board.queens and mask) != 0:
+    board.queens = board.queens and not mask
+    pieceType = PieceType.Queen
+  else:
+    board.kings = board.kings and not mask
+    pieceType = PieceType.King
+
+  result = some(pieceType)
+  board.zobristHash = board.zobristHash xor
+    zobristPieceKeys[color][pieceType][square]
+  board.occupied = board.occupied and not mask
+  board.occupiedCo[Color.White] = board.occupiedCo[Color.White] and not mask
+  board.occupiedCo[Color.Black] = board.occupiedCo[Color.Black] and not mask
+  board.promoted = board.promoted and not mask
+
+func setPiece(board: var Board, square: Square, pieceType: PieceType,
+              color: Color, promoted = false) =
+  ## Puts a piece on a square, without touching the move stack.
+  discard removePiece(board, square)
+
+  let mask = bbSquares[square]
+  case pieceType
+  of PieceType.Pawn: board.pawns = board.pawns or mask
+  of PieceType.Knight: board.knights = board.knights or mask
+  of PieceType.Bishop: board.bishops = board.bishops or mask
+  of PieceType.Rook: board.rooks = board.rooks or mask
+  of PieceType.Queen: board.queens = board.queens or mask
+  of PieceType.King: board.kings = board.kings or mask
+  board.zobristHash = board.zobristHash xor
+    zobristPieceKeys[color][pieceType][square]
+  board.occupied = board.occupied or mask
+  board.occupiedCo[color] = board.occupiedCo[color] or mask
+  if promoted:
+    board.promoted = board.promoted or mask
+
+func removePieceAt*(board: var Board, square: Square): Option[Piece] {.discardable.} =
+  ## Removes the piece from a square and clears the move stack.
+  result = pieceAt(board, square)
+  if result.isSome:
+    discard removePiece(board, square)
+    clearStack(board)
+    board.zobristHash = computeZobrist(board)
+
+func setPieceAt*(board: var Board, square: Square, piece: Piece,
+                 promoted = false) =
+  ## Puts a piece on a square and clears the move stack.
+  discard removePiece(board, square)
+  setPiece(board, square, piece.pieceType, piece.color, promoted)
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+
+func setBoardFen*(board: var Board, fen: string): Result[void, string] =
+  ## Parses the board part of a FEN, puts the pieces on the board and
+  ## clears the move stack.
+  var placement = BaseBoard()
+  ? setBoardFen(placement, fen)
+  setBase(board, placement)
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+  ok()
+
+func setPieceMap*(board: var Board, pieces: openArray[(Square, Piece)]) =
+  ## Replaces all pieces on the board and clears the move stack.
+  var placement = BaseBoard()
+  setPieceMap(placement, pieces)
+  setBase(board, placement)
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+
+func setChess960Pos*(board: var Board, scharnagl: int) =
+  ## Puts the pieces of a Chess960 starting position on the board and
+  ## clears the move stack.
+  var placement = BaseBoard()
+  placement.setChess960Pos(scharnagl)
+  setBase(board, placement)
+  board.chess960 = true
+  board.turn = Color.White
+  board.castlingRights = board.rooks
+  board.epSquare = none(Square)
+  board.halfmoveClock = 0
+  board.fullmoveNumber = 1
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+
+func fromChess960(board: Board, fromSquare, toSquare: Square,
+                  promotion: Option[PieceType] = none(PieceType),
+                  drop: Option[PieceType] = none(PieceType)): Move =
+  ## Normalizes a move between the king and a rook to standard castling
+  ## notation, if not playing Chess960.
+  if not board.chess960 and promotion.isNone and drop.isNone:
+    if fromSquare == Square.E1 and (board.kings and bbE1) != bbEmpty:
+      if toSquare == Square.H1:
+        return Move(fromSquare: Square.E1, toSquare: Square.G1)
+      elif toSquare == Square.A1:
+        return Move(fromSquare: Square.E1, toSquare: Square.C1)
+    elif fromSquare == Square.E8 and (board.kings and bbE8) != bbEmpty:
+      if toSquare == Square.H8:
+        return Move(fromSquare: Square.E8, toSquare: Square.G8)
+      elif toSquare == Square.A8:
+        return Move(fromSquare: Square.E8, toSquare: Square.C8)
+
+  Move(fromSquare: fromSquare, toSquare: toSquare, promotion: promotion,
+       drop: drop)
+
+func toChess960(board: Board, move: Move): Move =
+  ## Normalizes a castling move to the king-takes-rook notation used
+  ## internally.
+  if move.fromSquare == Square.E1 and (board.kings and bbE1) != bbEmpty:
+    if move.toSquare == Square.G1 and (board.rooks and bbG1) == bbEmpty:
+      return Move(fromSquare: Square.E1, toSquare: Square.H1)
+    elif move.toSquare == Square.C1 and (board.rooks and bbC1) == bbEmpty:
+      return Move(fromSquare: Square.E1, toSquare: Square.A1)
+  elif move.fromSquare == Square.E8 and (board.kings and bbE8) != bbEmpty:
+    if move.toSquare == Square.G8 and (board.rooks and bbG8) == bbEmpty:
+      return Move(fromSquare: Square.E8, toSquare: Square.H8)
+    elif move.toSquare == Square.C8 and (board.rooks and bbC8) == bbEmpty:
+      return Move(fromSquare: Square.E8, toSquare: Square.A8)
+
+  move
+
+func attackedForKing(board: Board, path, occupied: Bitboard): bool =
+  let placement = base(board)
+  for square in scanReversed(path):
+    if attackersMask(placement, opponent(board.turn), square, occupied) != bbEmpty:
+      return true
+  false
+
+iterator generateCastlingMoves*(board: Board, fromMask: Bitboard = bbAll,
+                                toMask: Bitboard = bbAll): Move =
+  ## Yields the legal castling moves.
+  let backrank = if board.turn == Color.White: bbRank1 else: bbRank8
+  let candidates = cleanCastlingRights(board) and backrank and toMask
+
+  if candidates != bbEmpty and not board.isVariantEnd:
+    var kingMask = board.occupiedCo[board.turn] and board.kings and backrank and
+      fromMask
+    kingMask = kingMask and (0'u64 - kingMask)
+    if kingMask != bbEmpty:
+      let kingSquare = Square(fastLog2(kingMask))
+
+      for candidate in scanReversed(candidates):
+        let rook = bbSquares[candidate]
+        let aSide = rook < kingMask
+
+        let kingTo = backrank and (if aSide: bbFileC else: bbFileG)
+        let rookTo = backrank and (if aSide: bbFileD else: bbFileF)
+
+        let kingPath = between(kingSquare, Square(fastLog2(kingTo)))
+        let rookPath = between(candidate, Square(fastLog2(rookTo)))
+
+        let blocked = (board.occupied xor kingMask xor rook) and
+          (kingPath or rookPath or kingTo or rookTo)
+        if blocked == bbEmpty and
+           not attackedForKing(board, kingPath or kingMask,
+                               board.occupied xor kingMask) and
+           not attackedForKing(board, kingTo,
+                               board.occupied xor kingMask xor rook xor rookTo):
+          yield fromChess960(board, kingSquare, candidate)
+
+iterator generatePseudoLegalEp*(board: Board, fromMask: Bitboard = bbAll,
+                                toMask: Bitboard = bbAll): Move =
+  ## Yields the pseudo-legal en passant captures.
+  if board.epSquare.isSome:
+    let epSquare = board.epSquare.get
+
+    if (bbSquares[epSquare] and toMask) != bbEmpty and
+        (bbSquares[epSquare] and board.occupied) == bbEmpty:
+      let capturers = board.pawns and board.occupiedCo[board.turn] and
+        fromMask and bbPawnAttacks[opponent(board.turn)][epSquare] and
+        (if board.turn == Color.White: bbRank5 else: bbRank4)
+
+      for capturer in scanReversed(capturers):
+        yield Move(fromSquare: capturer, toSquare: epSquare)
+
+func sliderBlockers(board: Board, king: Square): Bitboard =
+  ## Gets the pieces of the side to move that block a sliding attack on the
+  ## king.
+  let rooksAndQueens = board.rooks or board.queens
+  let bishopsAndQueens = board.bishops or board.queens
+
+  let snipers = (rankAttacks(king, bbEmpty) and rooksAndQueens) or
+    (fileAttacks(king, bbEmpty) and rooksAndQueens) or
+    (diagonalAttacks(king, bbEmpty) and bishopsAndQueens)
+
+  result = bbEmpty
+  for sniper in scanReversed(snipers and board.occupiedCo[opponent(board.turn)]):
+    let blockers = between(king, sniper) and board.occupied
+
+    # Add to blockers if there is exactly one piece in between.
+    if blockers != bbEmpty and bbSquares[Square(fastLog2(blockers))] == blockers:
+      result = result or blockers
+
+  result = result and board.occupiedCo[board.turn]
+
+func epSkewered(board: Board, king, capturer: Square): bool =
+  ## Handles the special case where the king would be in check if the
+  ## pawn and its capturer disappeared from the rank.
+  let epSquare = board.epSquare.get
+  let lastDouble =
+    Square(epSquare.ord + (if board.turn == Color.White: -8 else: 8))
+
+  let occupancy = (board.occupied and not bbSquares[lastDouble] and
+    not bbSquares[capturer]) or bbSquares[epSquare]
+
+  # Horizontal attack on the fifth or fourth rank.
+  let horizontalAttackers =
+    board.occupiedCo[opponent(board.turn)] and (board.rooks or board.queens)
+  if (rankAttacks(king, occupancy) and horizontalAttackers) != bbEmpty:
+    return true
+
+  # Diagonal skewers. These are not actually possible in a real game,
+  # because if the latest double pawn move covered a diagonal attack,
+  # then the other side would have been in check already.
+  let diagonalAttackers =
+    board.occupiedCo[opponent(board.turn)] and (board.bishops or board.queens)
+  if (diagonalAttacks(king, occupancy) and diagonalAttackers) != bbEmpty:
+    return true
+
+  false
+
+func isSafe(board: Board, king: Square, blockers: Bitboard, move: Move): bool =
+  ## Checks if the king would be safe after the given move.
+  if move.fromSquare == king:
+    if isCastling(board, move):
+      return true
+    else:
+      return not isAttackedBy(board, opponent(board.turn), move.toSquare)
+  elif isEnPassant(board, move):
+    return (pinMask(board, board.turn, move.fromSquare) and
+        bbSquares[move.toSquare]) != bbEmpty and
+      not epSkewered(board, king, move.fromSquare)
+  else:
+    return (blockers and bbSquares[move.fromSquare]) == bbEmpty or
+      (ray(move.fromSquare, move.toSquare) and bbSquares[king]) != bbEmpty
+
+iterator generateMoves(board: Board, fromMask, toMask: Bitboard,
+                       king: Option[Square], blockers: Bitboard): Move =
+  ## Yields the pseudo-legal moves. If a king and its slider blockers are
+  ## given, only the legal moves are yielded.
+  let placement = base(board)
+  let ourPieces = board.occupiedCo[board.turn]
+
+  # Piece moves.
+  let nonPawns = ourPieces and not board.pawns and fromMask
+  for fromSquare in scanReversed(nonPawns):
+    var moves = attacksMask(placement, fromSquare) and not ourPieces and toMask
+    if king.isSome and fromSquare == king.get:
+      # The king must not move to an attacked square.
+      for toSquare in scanReversed(moves):
+        if attackersMask(placement, opponent(board.turn), toSquare) == bbEmpty:
+          yield Move(fromSquare: fromSquare, toSquare: toSquare)
+    else:
+      if king.isSome and (blockers and bbSquares[fromSquare]) != bbEmpty:
+        # Pinned pieces must stay aligned with the king.
+        moves = moves and ray(king.get, fromSquare)
+      for toSquare in scanReversed(moves):
+        yield Move(fromSquare: fromSquare, toSquare: toSquare)
+
+  # Castling moves.
+  if (fromMask and board.kings) != bbEmpty:
+    for move in generateCastlingMoves(board, fromMask, toMask):
+      yield move
+
+  # Pawn moves.
+  var pawns = board.pawns and ourPieces and fromMask
+  if pawns != bbEmpty:
+    # Pawn captures.
+    let targets = board.occupiedCo[opponent(board.turn)] and toMask
+    let capturers =
+      if board.turn == Color.White:
+        pawns and (shiftDownLeft(targets) or shiftDownRight(targets))
+      else:
+        pawns and (shiftUpLeft(targets) or shiftUpRight(targets))
+
+    for fromSquare in scanReversed(capturers):
+      var moves = bbPawnAttacks[board.turn][fromSquare] and targets
+      if king.isSome and (blockers and bbSquares[fromSquare]) != bbEmpty:
+        moves = moves and ray(king.get, fromSquare)
+      for toSquare in scanReversed(moves):
+        if (bbSquares[toSquare] and bbBackranks) != bbEmpty:
+          yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                     promotion: some(PieceType.Queen))
+          yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                     promotion: some(PieceType.Rook))
+          yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                     promotion: some(PieceType.Bishop))
+          yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                     promotion: some(PieceType.Knight))
+        else:
+          yield Move(fromSquare: fromSquare, toSquare: toSquare)
+
+    # Pinned pawns can only advance if they stay aligned with the king.
+    if king.isSome:
+      pawns = pawns and ((not blockers) or bbFiles[squareFile(king.get)])
+
+    # Pawn advances.
+    let singleMoves: Bitboard =
+      if board.turn == Color.White:
+        (pawns shl 8) and not board.occupied
+      else:
+        (pawns shr 8) and not board.occupied
+    let doubleMoves: Bitboard =
+      if board.turn == Color.White:
+        (singleMoves shl 8) and not board.occupied and (bbRank3 or bbRank4)
+      else:
+        (singleMoves shr 8) and not board.occupied and (bbRank6 or bbRank5)
+    let single = singleMoves and toMask
+    let double = doubleMoves and toMask
+
+    for toSquare in scanReversed(single):
+      let fromSquare =
+        Square(toSquare.ord + (if board.turn == Color.Black: 8 else: -8))
+      if (bbSquares[toSquare] and bbBackranks) != bbEmpty:
+        yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                   promotion: some(PieceType.Queen))
+        yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                   promotion: some(PieceType.Rook))
+        yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                   promotion: some(PieceType.Bishop))
+        yield Move(fromSquare: fromSquare, toSquare: toSquare,
+                   promotion: some(PieceType.Knight))
+      else:
+        yield Move(fromSquare: fromSquare, toSquare: toSquare)
+
+    for toSquare in scanReversed(double):
+      let fromSquare =
+        Square(toSquare.ord + (if board.turn == Color.Black: 16 else: -16))
+      yield Move(fromSquare: fromSquare, toSquare: toSquare)
+
+    # En passant captures.
+    if board.epSquare.isSome:
+      for move in generatePseudoLegalEp(board, fromMask, toMask):
+        if king.isNone or isSafe(board, king.get, blockers, move):
+          yield move
+
+iterator generatePseudoLegalMoves*(board: Board, fromMask: Bitboard = bbAll,
+                                   toMask: Bitboard = bbAll): Move =
+  ## Yields the pseudo-legal moves.
+  for move in generateMoves(board, fromMask, toMask, none(Square), bbEmpty):
+    yield move
+
+iterator generatePseudoLegalCaptures*(board: Board,
+                                      fromMask: Bitboard = bbAll,
+                                      toMask: Bitboard = bbAll): Move =
+  ## Yields the pseudo-legal captures.
+  for move in generatePseudoLegalMoves(board, fromMask,
+      toMask and board.occupiedCo[opponent(board.turn)]):
+    yield move
+  for move in generatePseudoLegalEp(board, fromMask, toMask):
+    yield move
+
+iterator generateEvasions(board: Board, king: Square, checkers: Bitboard,
+                          fromMask: Bitboard = bbAll,
+                          toMask: Bitboard = bbAll): Move =
+  ## Yields the pseudo-legal moves that evade a check.
+  let sliders = checkers and (board.bishops or board.rooks or board.queens)
+
+  var attacked = bbEmpty
+  for checker in scanReversed(sliders):
+    attacked = attacked or (ray(king, checker) and not bbSquares[checker])
+
+  if (bbSquares[king] and fromMask) != bbEmpty:
+    for toSquare in scanReversed(bbKingAttacks[king] and
+        not board.occupiedCo[board.turn] and not attacked and toMask):
+      yield Move(fromSquare: king, toSquare: toSquare)
+
+  let checker = msb(checkers)
+  if checker.isSome and bbSquares[checker.get] == checkers:
+    # Capture or block a single checker.
+    let target = between(king, checker.get) or checkers
+
+    for move in generateMoves(board, not board.kings and fromMask,
+        target and toMask, none(Square), bbEmpty):
+      yield move
+
+    # Capture the checking pawn en passant (but avoid yielding
+    # duplicate moves).
+    if board.epSquare.isSome and
+        (bbSquares[board.epSquare.get] and target) == bbEmpty:
+      let lastDouble = Square(board.epSquare.get.ord +
+        (if board.turn == Color.White: -8 else: 8))
+      if lastDouble == checker.get:
+        for move in generatePseudoLegalEp(board, fromMask, toMask):
+          yield move
+
+func push*(board: var Board, move: Move) =
+  ## Updates the position with the given move and puts it onto the move
+  ## stack.
+  ##
+  ## Moves are not checked for legality. It is the caller's responsibility
+  ## to ensure that the move is at least pseudo-legal or a null move.
+  let move = toChess960(board, move)
+  let oldEpKey = epZobristContribution(board)
+  let oldRights = board.castlingRights
+  let boardState = save(board)
+  board.castlingRights = cleanCastlingRights(board)
+  board.moveStack.add(fromChess960(board, move.fromSquare, move.toSquare,
+                                   move.promotion, move.drop))
+  board.stack.add(boardState)
+
+  # Reset the en passant square.
+  let epSquare = board.epSquare
+  board.epSquare = none(Square)
+
+  # Increment the move counters.
+  inc board.halfmoveClock
+  if board.turn == Color.Black:
+    inc board.fullmoveNumber
+
+  # A null move only swaps the turn.
+  if move.isNull:
+    discard
+  elif move.drop.isSome:
+    setPiece(board, move.toSquare, move.drop.get, board.turn)
+  else:
+    # Zero the half-move clock.
+    if isZeroing(board, move):
+      board.halfmoveClock = 0
+
+    let fromBb = bbSquares[move.fromSquare]
+    let toBb = bbSquares[move.toSquare]
+
+    let wasPromotedPiece = (board.promoted and fromBb) != bbEmpty
+    var promoted = wasPromotedPiece
+    let movedPieceType = removePiece(board, move.fromSquare)
+    doAssert movedPieceType.isSome,
+      "push() expects move to be pseudo-legal, but got " & $move &
+      " in " & board.boardFen()
+    var pieceType = movedPieceType.get
+    var captureSquare = move.toSquare
+    var capturedPieceType = pieceTypeAt(board, captureSquare)
+
+    # Update castling rights.
+    board.castlingRights = board.castlingRights and not toBb and not fromBb
+    if pieceType == PieceType.King and not wasPromotedPiece:
+      if board.turn == Color.White:
+        board.castlingRights = board.castlingRights and not bbRank1
+      else:
+        board.castlingRights = board.castlingRights and not bbRank8
+    elif capturedPieceType == some(PieceType.King):
+      if board.turn == Color.White and squareRank(move.toSquare) == 7:
+        board.castlingRights = board.castlingRights and not bbRank8
+      elif board.turn == Color.Black and squareRank(move.toSquare) == 0:
+        board.castlingRights = board.castlingRights and not bbRank1
+
+    # Handle special pawn moves.
+    if pieceType == PieceType.Pawn:
+      let diff = move.toSquare.ord - move.fromSquare.ord
+
+      if diff == 16 and squareRank(move.fromSquare) == 1:
+        board.epSquare = some(Square(move.fromSquare.ord + 8))
+      elif diff == -16 and squareRank(move.fromSquare) == 6:
+        board.epSquare = some(Square(move.fromSquare.ord - 8))
+      elif epSquare.isSome and move.toSquare == epSquare.get and
+          abs(diff) in {7, 9} and capturedPieceType.isNone:
+        # Remove the pawn captured en passant.
+        let down = if board.turn == Color.White: -8 else: 8
+        captureSquare = Square(move.toSquare.ord + down)
+        capturedPieceType = removePiece(board, captureSquare)
+
+    # Promotion.
+    if move.promotion.isSome:
+      promoted = true
+      pieceType = move.promotion.get
+
+    # Castling.
+    let castling = pieceType == PieceType.King and
+      (board.occupiedCo[board.turn] and toBb) != bbEmpty
+    if castling:
+      let aSide = squareFile(move.toSquare) < squareFile(move.fromSquare)
+
+      discard removePiece(board, move.fromSquare)
+      discard removePiece(board, move.toSquare)
+
+      let kingTo =
+        if aSide:
+          if board.turn == Color.White: Square.C1 else: Square.C8
+        else:
+          if board.turn == Color.White: Square.G1 else: Square.G8
+      let rookTo =
+        if aSide:
+          if board.turn == Color.White: Square.D1 else: Square.D8
+        else:
+          if board.turn == Color.White: Square.F1 else: Square.F8
+      setPiece(board, kingTo, PieceType.King, board.turn)
+      setPiece(board, rookTo, PieceType.Rook, board.turn)
+
+    # Put the piece on the target square.
+    if not castling:
+      setPiece(board, move.toSquare, pieceType, board.turn, promoted)
+
+  # Swap the turn.
+  board.turn = opponent(board.turn)
+  board.zobristHash = board.zobristHash xor zobristTurnKey
+
+  # Update the en passant and castling rights contributions.
+  board.zobristHash = board.zobristHash xor oldEpKey xor
+    epZobristContribution(board)
+  for square in scanForward(oldRights xor board.castlingRights):
+    board.zobristHash = board.zobristHash xor zobristCastlingKeys[square]
+
+func pop*(board: var Board): Move =
+  ## Restores the previous position and returns the last move from the stack.
+  ##
+  ## Raises `IndexDefect` if the move stack is empty.
+  result = board.moveStack.pop()
+  let state = board.stack.pop()
+  restore(board, state)
+
+func peek*(board: Board): Move =
+  ## Gets the last move from the stack.
+  ##
+  ## Raises `IndexDefect` if the move stack is empty.
+  board.moveStack[^1]
+
+func isIntoCheckSlow(board: Board, move: Move): bool =
+  ## Checks by making the move on a copy of the board.
+  # Can not castle out of check.
+  if isCastling(board, move) and board.isCheck:
+    return true
+
+  var copy = board
+  copy.push(move)
+  copy.wasIntoCheck
+
+func isIntoCheck*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move would put your own king in check.
+  let kings = board.kings and board.occupiedCo[board.turn]
+  if kings == bbEmpty:
+    return false
+  elif (kings and (kings - 1'u64)) != bbEmpty:
+    return isIntoCheckSlow(board, move)
+  let king = Square(fastLog2(kings))
+
+  # If already in check, look if the move is an evasion.
+  let checkers = attackersMask(board, opponent(board.turn), king)
+  if checkers != bbEmpty:
+    var isEvasion = false
+    for evasion in generateEvasions(board, king, checkers,
+                                     bbSquares[move.fromSquare],
+                                     bbSquares[move.toSquare]):
+      if evasion == move:
+        isEvasion = true
+        break
+    if not isEvasion:
+      return true
+
+  not isSafe(board, king, sliderBlockers(board, king), move)
+
+iterator generateLegalMoves*(board: Board, fromMask: Bitboard = bbAll,
+                             toMask: Bitboard = bbAll): Move =
+  ## Yields the legal moves.
+  ##
+  ## The board is iterated by value, so it can be mutated while iterating.
+  if not board.isVariantEnd:
+    let kings = board.kings and board.occupiedCo[board.turn]
+    if (kings and (kings - 1'u64)) != bbEmpty:
+      # Multiple kings (invalid position). Slow but simple.
+      for move in generatePseudoLegalMoves(board, fromMask, toMask):
+        if not isIntoCheckSlow(board, move):
+          yield move
+    elif kings != bbEmpty:
+      let king = Square(fastLog2(kings))
+      let blockers = sliderBlockers(board, king)
+      let checkers = attackersMask(board, opponent(board.turn), king)
+      if checkers != bbEmpty:
+        # Only moves of the king, moves of pinned pieces and en passant
+        # captures can expose the king.
+        var delicate = kings or blockers
+        if board.epSquare.isSome:
+          delicate = delicate or
+            (bbPawnAttacks[opponent(board.turn)][board.epSquare.get] and
+              board.pawns)
+
+        for move in generateEvasions(board, king, checkers, fromMask, toMask):
+          if (delicate and bbSquares[move.fromSquare]) == bbEmpty or
+              isSafe(board, king, blockers, move):
+            yield move
+      else:
+        for move in generateMoves(board, fromMask, toMask, some(king),
+                                  blockers):
+          yield move
+    else:
+      for move in generatePseudoLegalMoves(board, fromMask, toMask):
+        yield move
+
+iterator generateLegalEp*(board: Board, fromMask: Bitboard = bbAll,
+                         toMask: Bitboard = bbAll): Move =
+  ## Yields the legal en passant captures.
+  if not board.isVariantEnd:
+    for move in generatePseudoLegalEp(board, fromMask, toMask):
+      if not isIntoCheck(board, move):
+        yield move
+
+func hasPseudoLegalEnPassant*(board: Board): bool =
+  ## Checks if there is a pseudo-legal en passant capture.
+  if board.epSquare.isNone:
+    return false
+  for move in generatePseudoLegalEp(board):
+    return true
+  false
+
+func hasLegalEnPassant*(board: Board): bool =
+  ## Checks if there is a legal en passant capture.
+  if board.epSquare.isNone:
+    return false
+  for move in generateLegalEp(board):
+    return true
+  false
+
+iterator generateLegalCaptures*(board: Board, fromMask: Bitboard = bbAll,
+                                toMask: Bitboard = bbAll): Move =
+  ## Yields the legal captures.
+  for move in generateLegalMoves(board, fromMask,
+      toMask and board.occupiedCo[opponent(board.turn)]):
+    yield move
+  for move in generateLegalEp(board, fromMask, toMask):
+    yield move
+
+iterator legalMoves*(board: Board): Move =
+  ## Yields the legal moves.
+  for move in generateLegalMoves(board):
+    yield move
+
+iterator pseudoLegalMoves*(board: Board): Move =
+  ## Yields the pseudo-legal moves.
+  for move in generatePseudoLegalMoves(board):
+    yield move
+
+func isIrreversible*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move is irreversible.
+  ##
+  ## In standard chess, pawn moves, captures, moves that destroy castling
+  ## rights and moves that cede en passant are irreversible.
+  isZeroing(board, move) or reducesCastlingRights(board, move) or
+    hasLegalEnPassant(board)
+
+func isPseudoLegal*(board: Board, move: Move): bool =
+  ## Checks if a move is pseudo-legal in the current position.
+  # Null moves are not pseudo-legal.
+  if move.isNull:
+    return false
+
+  # Drops are not pseudo-legal.
+  if move.drop.isSome:
+    return false
+
+  # Source square must not be vacant.
+  let piece = pieceTypeAt(board, move.fromSquare)
+  if piece.isNone:
+    return false
+
+  # Check turn.
+  if (board.occupiedCo[board.turn] and bbSquares[move.fromSquare]) == bbEmpty:
+    return false
+
+  # Only pawns can promote, and only on the backrank.
+  if move.promotion.isSome:
+    if piece.get != PieceType.Pawn:
+      return false
+    if board.turn == Color.White and squareRank(move.toSquare) != 7:
+      return false
+    elif board.turn == Color.Black and squareRank(move.toSquare) != 0:
+      return false
+
+  # Handle castling.
+  if piece.get == PieceType.King:
+    let castling = fromChess960(board, move.fromSquare, move.toSquare)
+    for candidate in generateCastlingMoves(board):
+      if candidate == castling:
+        return true
+
+  # Destination square can not be occupied by own pieces.
+  if (board.occupiedCo[board.turn] and bbSquares[move.toSquare]) != bbEmpty:
+    return false
+
+  # Handle pawn moves.
+  if piece.get == PieceType.Pawn:
+    for candidate in generatePseudoLegalMoves(board, bbSquares[move.fromSquare],
+                                              bbSquares[move.toSquare]):
+      if candidate == move:
+        return true
+    return false
+
+  # Handle all other pieces.
+  (attacksMask(board, move.fromSquare) and bbSquares[move.toSquare]) != bbEmpty
+
+func isLegal*(board: Board, move: Move): bool =
+  ## Checks if a move is legal in the current position.
+  not board.isVariantEnd and isPseudoLegal(board, move) and
+    not isIntoCheck(board, move)
+
+func givesCheck*(board: Board, move: Move): bool =
+  ## Checks if the given pseudo-legal move would put the opponent in check.
+  var copy = board
+  clearStack(copy)
+  copy.push(move)
+  copy.isCheck
+
+func findMove*(board: Board, fromSquare, toSquare: Square,
+               promotion: Option[PieceType] = none(PieceType)): Option[Move] =
+  ## Finds a matching legal move for an origin square, a target square and
+  ## an optional promotion piece type.
+  ##
+  ## For pawn moves to the backrank, the promotion piece type defaults to
+  ## queen, unless otherwise specified.
+  var promotion = promotion
+  if promotion.isNone and
+      (board.pawns and bbSquares[fromSquare]) != bbEmpty and
+      (bbSquares[toSquare] and bbBackranks) != bbEmpty:
+    promotion = some(PieceType.Queen)
+
+  let move = fromChess960(board, fromSquare, toSquare, promotion)
+  if not isLegal(board, move):
+    return none(Move)
+  some(move)
+
+func fen*(board: Board): string =
+  ## Gets a FEN representation of the position.
+  ##
+  ## Only fully legal en passant squares are included.
+  var parts: seq[string]
+  parts.add(boardFen(board))
+  parts.add(if board.turn == Color.White: "w" else: "b")
+  parts.add(castlingXfen(board))
+  parts.add(
+    if hasLegalEnPassant(board): squareName(board.epSquare.get) else: "-")
+  parts.add($board.halfmoveClock)
+  parts.add($board.fullmoveNumber)
+  parts.join(" ")
+
+func setFen*(board: var Board, fen: string): Result[void, string] =
+  ## Parses a FEN and sets up the position.
+  let parts = fen.split()
+  if parts.len == 0:
+    return err("empty fen")
+
+  # Board part.
+  let boardPart = parts[0]
+  var i = 1
+
+  # Turn.
+  var turn = Color.White
+  if i < parts.len:
+    case parts[i]
+    of "w": turn = Color.White
+    of "b": turn = Color.Black
+    else: return err("expected 'w' or 'b' for turn part of fen: " & fen)
+    inc i
+
+  # Castling.
+  var castlingPart = "-"
+  if i < parts.len:
+    castlingPart = parts[i]
+    if not validCastlingFen(castlingPart):
+      return err("invalid castling part in fen: " & fen)
+    inc i
+
+  # En passant square.
+  var epSquare = none(Square)
+  if i < parts.len:
+    let epPart = parts[i]
+    if epPart != "-":
+      let parsed = parseSquare(epPart)
+      if parsed.isNone:
+        return err("invalid en passant part in fen: " & fen)
+      epSquare = parsed
+    inc i
+
+  # Half-move clock.
+  var halfmoveClock = 0
+  if i < parts.len:
+    if parseInt(parts[i], halfmoveClock) != parts[i].len:
+      return err("invalid half-move clock in fen: " & fen)
+    if halfmoveClock < 0:
+      return err("half-move clock cannot be negative: " & fen)
+    inc i
+
+  # Fullmove number. 0 is allowed for compatibility, but replaced with 1.
+  var fullmoveNumber = 1
+  if i < parts.len:
+    if parseInt(parts[i], fullmoveNumber) != parts[i].len:
+      return err("invalid fullmove number in fen: " & fen)
+    if fullmoveNumber < 0:
+      return err("fullmove number cannot be negative: " & fen)
+    fullmoveNumber = max(fullmoveNumber, 1)
+    inc i
+
+  # All parts should be consumed now.
+  if i != parts.len:
+    return err("fen string has more parts than expected: " & fen)
+
+  # Validate the board part and set everything.
+  var placement = BaseBoard()
+  let res = setBoardFen(placement, boardPart)
+  if res.isErr:
+    return err(res.error)
+
+  setBase(board, placement)
+  board.turn = turn
+  ? setCastlingFenUnchecked(board, castlingPart)
+  board.epSquare = epSquare
+  board.halfmoveClock = halfmoveClock
+  board.fullmoveNumber = fullmoveNumber
+  clearStack(board)
+  board.zobristHash = computeZobrist(board)
+  ok()
+
+func fromFen*(_: typedesc[Board], fen: string,
+              chess960 = false): Result[Board, string] =
+  ## Creates a board from a FEN.
+  var board = initEmptyBoard(chess960)
+  ? board.setFen(fen)
+  ok(board)
+
+func fromChess960Pos*(_: typedesc[Board],
+                      scharnagl: int): Result[Board, string] =
+  ## Creates a board with the pieces of a Chess960 starting position.
+  if scharnagl notin 0..959:
+    return err("chess960 position index not 0 <= " & $scharnagl & " <= 959")
+  var board = initEmptyBoard(chess960 = true)
+  board.setChess960Pos(scharnagl)
+  ok(board)
+
+func transpositionKey(board: Board): auto =
+  ## The pieces, turn, cleaned castling rights and the en passant square
+  ## if it is legal.
+  (board.pawns, board.knights, board.bishops, board.rooks, board.queens,
+   board.kings, board.occupiedCo[Color.White], board.occupiedCo[Color.Black],
+   board.turn, cleanCastlingRights(board),
+   if hasLegalEnPassant(board): board.epSquare else: none(Square))
+
+func `==`*(a, b: Board): bool =
+  ## Boards are equal if their positions, ignoring the move stacks, are
+  ## equal.
+  a.halfmoveClock == b.halfmoveClock and
+    a.fullmoveNumber == b.fullmoveNumber and
+    a.chess960 == b.chess960 and
+    transpositionKey(a) == transpositionKey(b)
+
+proc applyTransform*(board: var Board,
+                     transform: proc (bb: Bitboard): Bitboard {.nimcall.}) =
+  ## Applies a bitboard transformation to the board in place and clears the
+  ## move stack.
+  board.pawns = transform(board.pawns)
+  board.knights = transform(board.knights)
+  board.bishops = transform(board.bishops)
+  board.rooks = transform(board.rooks)
+  board.queens = transform(board.queens)
+  board.kings = transform(board.kings)
+  board.occupiedCo[Color.White] = transform(board.occupiedCo[Color.White])
+  board.occupiedCo[Color.Black] = transform(board.occupiedCo[Color.Black])
+  board.occupied = transform(board.occupied)
+  board.promoted = transform(board.promoted)
+  clearStack(board)
+  if board.epSquare.isSome:
+    board.epSquare = msb(transform(bbSquares[board.epSquare.get]))
+  board.castlingRights = transform(board.castlingRights)
+  board.zobristHash = computeZobrist(board)
+
+proc transform*(board: Board,
+                transform: proc (bb: Bitboard): Bitboard {.nimcall.}): Board =
+  ## Gets a transformed copy of the board, without the move stack.
+  result = board
+  clearStack(result)
+  applyTransform(result, transform)
+
+proc applyMirror*(board: var Board) =
+  ## Mirrors the board vertically, swaps the piece colors, the en passant
+  ## square, the castling rights and the turn in place, and clears the move
+  ## stack.
+  applyTransform(board, flipVertical)
+  swap(board.occupiedCo[Color.White], board.occupiedCo[Color.Black])
+  board.turn = opponent(board.turn)
+  board.zobristHash = computeZobrist(board)
+
+proc mirror*(board: Board): Board =
+  ## Gets a vertically mirrored copy of the board with piece colors
+  ## swapped, so that the position is equivalent modulo color.
+  result = board
+  applyMirror(result)
