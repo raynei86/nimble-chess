@@ -3,8 +3,10 @@
 import std/[bitops, options, parseutils, strutils]
 import ./baseboard
 import ./move
+import ./status
+import ./outcome
 import ./zobrist
-export baseboard, move
+export baseboard, move, status, outcome
 
 const startingFen* = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
   ## The FEN for the standard chess starting position.
@@ -1327,6 +1329,347 @@ func givesCheck*(board: Board, move: Move): bool =
   copy.push(move)
   copy.isCheck
 
+func transpositionKey(board: Board): auto =
+  ## The pieces, turn, cleaned castling rights and the en passant square
+  ## if it is legal.
+  (board.pawns, board.knights, board.bishops, board.rooks, board.queens,
+   board.kings, board.occupiedCo[Color.White], board.occupiedCo[Color.Black],
+   board.turn, cleanCastlingRights(board),
+   if hasLegalEnPassant(board): board.epSquare else: none(Square))
+
+func isCheckmate*(board: Board): bool =
+  ## Checks if the current position is a checkmate.
+  if not isCheck(board):
+    return false
+  for _ in generateLegalMoves(board):
+    return false
+  true
+
+func isStalemate*(board: Board): bool =
+  ## Checks if the current position is a stalemate.
+  if isCheck(board):
+    return false
+  for _ in generateLegalMoves(board):
+    return false
+  true
+
+func hasInsufficientMaterial*(board: Board, color: Color): bool =
+  ## Checks if the given side has insufficient winning material.
+  ##
+  ## This is guaranteed to return false if the side can still win the game.
+  ## The converse does not necessarily hold: only the material is considered,
+  ## including the colors of bishops, but not the piece positions. So fortress
+  ## positions or positions with forced lines may return false, even though
+  ## there is no possible winning line.
+  if (board.occupiedCo[color] and
+      (board.pawns or board.rooks or board.queens)) != bbEmpty:
+    return false
+
+  # Knights are only insufficient material if the side has no other pieces
+  # and the opponent has no pieces that could allow a selfmate.
+  if (board.occupiedCo[color] and board.knights) != bbEmpty:
+    return popcount(board.occupiedCo[color]) <= 2 and
+      (board.occupiedCo[opponent(color)] and not board.kings and
+        not board.queens) == bbEmpty
+
+  # Bishops are only insufficient material if all bishops are on the same
+  # color and there are no pawns or knights.
+  if (board.occupiedCo[color] and board.bishops) != bbEmpty:
+    let sameColor = (board.bishops and bbDarkSquares) == bbEmpty or
+      (board.bishops and bbLightSquares) == bbEmpty
+    return sameColor and board.pawns == bbEmpty and board.knights == bbEmpty
+
+  true
+
+func isInsufficientMaterial*(board: Board): bool =
+  ## Checks if neither side has sufficient winning material.
+  for color in Color:
+    if not hasInsufficientMaterial(board, color):
+      return false
+  true
+
+func isHalfmoves(board: Board, n: int): bool =
+  ## Checks if the halfmove clock reached n and no move ends the game.
+  if board.halfmoveClock < n:
+    return false
+  for _ in generateLegalMoves(board):
+    return true
+  false
+
+func isSeventyfiveMoves*(board: Board): bool =
+  ## Checks if the game is automatically drawn by the seventy-five-move
+  ## rule.
+  ##
+  ## A game is automatically drawn if the halfmove clock since a capture or
+  ## pawn move is at least 150. Other means of ending the game take
+  ## precedence.
+  isHalfmoves(board, 150)
+
+func isFiftyMoves*(board: Board): bool =
+  ## Checks if the halfmove clock since the last capture or pawn move is at
+  ## least 100 and no other means of ending the game take precedence.
+  isHalfmoves(board, 100)
+
+func canClaimFiftyMoves*(board: Board): bool =
+  ## Checks if the player to move can claim a draw by the fifty-move rule.
+  ##
+  ## In addition to `isFiftyMoves`, the claim can also be made if a legal
+  ## move would achieve the condition.
+  if isFiftyMoves(board):
+    return true
+
+  if board.halfmoveClock >= 99:
+    # The claim can also be made ahead of a move that would itself give
+    # checkmate or stalemate (FIDE 9.3): it is declared, not played.
+    for move in generateLegalMoves(board):
+      if not isZeroing(board, move):
+        return true
+
+  false
+
+func countOccurrences[T](items: openArray[T], item: T): int =
+  for x in items:
+    if x == item:
+      inc result
+
+func canClaimThreefoldRepetition*(board: Board): bool =
+  ## Checks if the player to move can claim a draw by threefold repetition.
+  ##
+  ## In addition to the position having occurred for the third time, the
+  ## claim can also be made if a legal move reaches the third repetition.
+  ##
+  ## This can be slow: positions are not stored incrementally, so the game
+  ## may need to be replayed.
+  let key = transpositionKey(board)
+  var positions = @[key]
+
+  # Replay the game backwards until the last irreversible move.
+  var replayed = board
+  while replayed.moveStack.len > 0:
+    let move = replayed.pop()
+    if replayed.isIrreversible(move):
+      break
+    positions.add(transpositionKey(replayed))
+
+  # The position has already occurred for the third time.
+  if countOccurrences(positions, key) >= 3:
+    return true
+
+  # A legal move reaches the third repetition.
+  var nextPosition = board
+  for move in generateLegalMoves(board):
+    nextPosition.push(move)
+    if countOccurrences(positions, transpositionKey(nextPosition)) >= 2:
+      return true
+    discard nextPosition.pop()
+
+  false
+
+func isRepetition*(board: Board, count = 3): bool =
+  ## Checks if the current position occurred at least the given number of
+  ## times.
+  ##
+  ## Unlike `canClaimThreefoldRepetition`, this does not consider a
+  ## repetition that can be reached with the next move.
+  ##
+  ## This can be slow: positions are not stored incrementally, so the game
+  ## may need to be replayed.
+  if count <= 1:
+    return true
+
+  # Fast check, based on occupancy only.
+  var maybeRepetitions = 1
+  for i in countdown(board.stack.len - 1, 0):
+    if board.stack[i].occupied == board.occupied:
+      inc maybeRepetitions
+      if maybeRepetitions >= count:
+        break
+  if maybeRepetitions < count:
+    return false
+
+  # Check the full position, replaying the game backwards.
+  let key = transpositionKey(board)
+  var remaining = count
+  var replayed = board
+  while remaining > 1 and replayed.moveStack.len >= remaining - 1:
+    let move = replayed.pop()
+    if replayed.isIrreversible(move):
+      break
+    if transpositionKey(replayed) == key:
+      dec remaining
+  remaining <= 1
+
+func isFivefoldRepetition*(board: Board): bool =
+  ## Checks if the current position occurred for the fifth time.
+  ##
+  ## A game is automatically drawn if a position occurs for the fifth time.
+  ## The positions do not have to occur on consecutive alternating moves.
+  isRepetition(board, 5)
+
+func canClaimDraw*(board: Board): bool =
+  ## Checks if the player to move can claim a draw by the fifty-move rule or
+  ## by threefold repetition.
+  ##
+  ## This can be slow: threefold repetition requires replaying the game.
+  canClaimFiftyMoves(board) or canClaimThreefoldRepetition(board)
+
+func outcome*(board: Board, claimDraw = false): Option[Outcome] =
+  ## Checks if the game is over and returns the outcome.
+  ##
+  ## The game is not considered to be over by the fifty-move rule or
+  ## threefold repetition unless `claimDraw` is true. Checking the latter
+  ## can be slow.
+  if isCheckmate(board):
+    return some(Outcome(termination: Termination.Checkmate,
+      winner: some(opponent(board.turn))))
+  if isInsufficientMaterial(board):
+    return some(Outcome(termination: Termination.InsufficientMaterial,
+      winner: none(Color)))
+  if isStalemate(board):
+    return some(Outcome(termination: Termination.Stalemate,
+      winner: none(Color)))
+  if isSeventyfiveMoves(board):
+    return some(Outcome(termination: Termination.SeventyfiveMoves,
+      winner: none(Color)))
+  if isFivefoldRepetition(board):
+    return some(Outcome(termination: Termination.FivefoldRepetition,
+      winner: none(Color)))
+
+  if claimDraw:
+    if canClaimFiftyMoves(board):
+      return some(Outcome(termination: Termination.FiftyMoves,
+        winner: none(Color)))
+    if canClaimThreefoldRepetition(board):
+      return some(Outcome(termination: Termination.ThreefoldRepetition,
+        winner: none(Color)))
+
+  none(Outcome)
+
+func isGameOver*(board: Board, claimDraw = false): bool =
+  ## Checks if the game is over by any rule.
+  ##
+  ## The game is not considered to be over by the fifty-move rule or
+  ## threefold repetition unless `claimDraw` is true.
+  outcome(board, claimDraw).isSome
+
+func result*(board: Board, claimDraw = false): string =
+  ## Gets the result of the game: `1-0`, `0-1`, `1/2-1/2` or `*`.
+  ##
+  ## The game is not considered to be over by the fifty-move rule or
+  ## threefold repetition unless `claimDraw` is true.
+  let gameOutcome = outcome(board, claimDraw)
+  if gameOutcome.isSome: gameOutcome.get.result else: "*"
+
+func validEpSquare(board: Board): Option[Square] =
+  ## Gets the en passant square if it is consistent with the position.
+  if board.epSquare.isNone:
+    return none(Square)
+  let ep = board.epSquare.get
+
+  let (epRank, pawnMask, passedMask) =
+    if board.turn == Color.White:
+      (squareRank(Square.A6), shiftDown(bbSquares[ep]), shiftUp(bbSquares[ep]))
+    else:
+      (squareRank(Square.A3), shiftUp(bbSquares[ep]), shiftDown(bbSquares[ep]))
+
+  # The en passant square must be on the third or sixth rank, and the pawn
+  # that allegedly made the double push must be present.
+  if squareRank(ep) != epRank or
+      (board.pawns and board.occupiedCo[opponent(board.turn)] and
+        pawnMask) == bbEmpty:
+    return none(Square)
+
+  # The en passant square and the square the pawn passed through must be
+  # empty.
+  if (board.occupied and bbSquares[ep]) != bbEmpty or
+      (board.occupied and passedMask) != bbEmpty:
+    return none(Square)
+
+  some(ep)
+
+func isStandardMaterial(board: Board, color: Color): bool =
+  ## Checks if the material of one side can be reached from the starting
+  ## position, including promotions.
+  let ours = board.occupiedCo[color]
+  let promoted =
+    max(popcount(board.kings and ours) - 1, 0) +
+    max(popcount(board.queens and ours) - 1, 0) +
+    max(popcount(board.rooks and ours) - 2, 0) +
+    max(popcount(board.knights and ours) - 2, 0) +
+    max(popcount(board.bishops and ours and bbLightSquares) - 1, 0) +
+    max(popcount(board.bishops and ours and bbDarkSquares) - 1, 0)
+  popcount(board.pawns and ours) + promoted <= 8
+
+func status*(board: Board): set[Status] =
+  ## Gets the set of reasons why the position is invalid.
+  ##
+  ## The position is valid if the set is empty. This does not imply that the
+  ## position is reachable with a series of legal moves from the starting
+  ## position.
+  if board.castlingRights != cleanCastlingRights(board):
+    result.incl Status.InvalidCastlingRights
+
+  let validEp = validEpSquare(board)
+  if board.epSquare != validEp:
+    result.incl Status.InvalidEpSquare
+
+  if board.occupied == bbEmpty:
+    result.incl Status.EmptyBoard
+  if (board.pawns and bbBackranks) != bbEmpty:
+    result.incl Status.PawnsOnBackrank
+
+  for color in Color:
+    # There must be exactly one king of each color.
+    let kings = board.kings and board.occupiedCo[color]
+    if kings == bbEmpty:
+      result.incl Status.MissingKing
+    elif popcount(kings) > 1:
+      result.incl Status.TooManyKings
+
+    # The material must be reachable with promotions.
+    if not isStandardMaterial(board, color):
+      result.incl Status.TooMuchMaterial
+
+  # The side not to move must not be in check.
+  if wasIntoCheck(board):
+    result.incl Status.OppositeCheck
+
+  let checkers = checkersMask(board)
+  let ourKings = board.kings and board.occupiedCo[board.turn]
+  if checkers != bbEmpty:
+    if validEp.isSome:
+      # The pushed pawn must be the only checker, or it has uncovered check
+      # by a single sliding piece.
+      let ep = validEp.get
+      let pushedTo = Square(ord(ep) xor ord(Square.A2))
+      let pushedFrom = Square(ord(ep) xor ord(Square.A4))
+      let occupiedBefore = (board.occupied and not bbSquares[pushedTo]) or
+        bbSquares[pushedFrom]
+      if popcount(checkers) > 1 or
+          (msb(checkers).get != pushedTo and
+            attackedForKing(board, ourKings, occupiedBefore)):
+        result.incl Status.ImpossibleCheck
+    else:
+      # There can be at most two checkers, and discovered checkers cannot be
+      # aligned with the king.
+      if popcount(checkers) > 2 or
+          (popcount(checkers) == 2 and
+            (ray(lsb(checkers).get, msb(checkers).get) and
+              ourKings) != bbEmpty):
+        result.incl Status.ImpossibleCheck
+
+    # Multiple stepping pieces cannot be checkers.
+    let steppers = board.pawns or board.knights or board.kings
+    if popcount(checkers and steppers) > 1:
+      result.incl Status.ImpossibleCheck
+
+func isValid*(board: Board): bool =
+  ## Checks the basic validity requirements of the position.
+  ##
+  ## This does not imply that the position is reachable with a series of
+  ## legal moves from the starting position. See `status` for details.
+  card(status(board)) == 0
+
 func findMove*(board: Board, fromSquare, toSquare: Square,
                promotion: Option[PieceType] = none(PieceType)): Option[Move] =
   ## Finds a matching legal move for an origin square, a target square and
@@ -1451,14 +1794,6 @@ func fromChess960Pos*(_: typedesc[Board],
   var board = initEmptyBoard(chess960 = true)
   board.setChess960Pos(scharnagl)
   ok(board)
-
-func transpositionKey(board: Board): auto =
-  ## The pieces, turn, cleaned castling rights and the en passant square
-  ## if it is legal.
-  (board.pawns, board.knights, board.bishops, board.rooks, board.queens,
-   board.kings, board.occupiedCo[Color.White], board.occupiedCo[Color.Black],
-   board.turn, cleanCastlingRights(board),
-   if hasLegalEnPassant(board): board.epSquare else: none(Square))
 
 func `==`*(a, b: Board): bool =
   ## Boards are equal if their positions, ignoring the move stacks, are
