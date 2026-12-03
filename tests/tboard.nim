@@ -327,6 +327,87 @@ suite "Board":
       let positioned = Board.fromChess960Pos(scharnagl).get
       check positioned.chess960Pos() == some(scharnagl)
 
+  test "clear":
+    var board = initBoard()
+    for uci in ["e2e4", "e7e5"]:
+      board.push(Move.fromUci(uci).get)
+    board.clear()
+    check board.turn == Color.White
+    check board.fullmoveNumber == 1
+    check board.halfmoveClock == 0
+    check board.castlingRights == bbEmpty
+    check board.epSquare.isNone
+    check board.pieceAt(Square.E1).isNone
+    check board.pieceCount == 0
+    check board.moveStack.len == 0
+    check board.fen == "8/8/8/8/8/8/8/8 w - - 0 1"
+
+  test "is legal move":
+    let fen = "3k4/6P1/7P/8/K7/8/8/4R3 w - - 0 1"
+    let board = Board.fromFen(fen).get
+
+    check board.isLegal(Move.fromUci("e1g1").get)
+    check board.isLegal(Move.fromUci("g7g8r").get)
+    check not board.isLegal(Move.fromUci("a5b5q").get)
+    check not board.isLegal(Move.fromUci("h6h7n").get)
+
+    # Missing promotion.
+    check not board.isLegal(Move.fromUci("g7g8").get)
+
+    # Promote to pawn or king.
+    check not board.isLegal(Move.fromUci("g7g8p").get)
+    check not board.isPseudoLegal(Move.fromUci("g7g8p").get)
+    check not board.isLegal(Move.fromUci("g7g8k").get)
+    check not board.isPseudoLegal(Move.fromUci("g7g8k").get)
+
+    check board.fen == fen
+
+  test "promoted comparison":
+    var board = initBoard()
+    check board.setFen("5R2/3P4/8/8/7r/7r/7k/K7 w - - 0 1").isOk
+    check board.pushSan("d8=R").isOk
+    let same = Board.fromFen(board.fen).get
+    check board == same
+
+  test "multiple kings":
+    let kings = Board.fromFen("KKKK1kkk/8/8/8/8/8/8/8 w - - 0 1").get
+    check kings.king(Color.White).isNone
+
+    for fen in [
+      "7r/8/8/8/8/8/8/K6K w - - 0 1",
+      "r7/8/8/8/8/8/8/K6K w - - 0 1",
+      "r6r/8/8/8/8/8/8/K6K w - - 0 1",
+    ]:
+      let board = Board.fromFen(fen).get
+      check board.isCheck
+      let legal = toSeq(board.generateLegalMoves())
+      for move in board.generatePseudoLegalMoves():
+        check board.isLegal(move) == (move in legal)
+      var pushed = board
+      for move in legal:
+        pushed.push(move)
+        var attacked = false
+        for king in scanForward(pushed.kings and
+            pushed.occupiedCo[opponent(pushed.turn)]):
+          if pushed.isAttackedBy(pushed.turn, king):
+            attacked = true
+        check not attacked
+        discard pushed.pop()
+
+    # Pins to multiple kings.
+    let pinned = Board.fromFen("8/6b1/8/8/K2R3r/8/8/K7 w - - 0 1").get
+    check pinned.pinMask(Color.White, Square.D4) == bbD4
+    check toSeq(pinned.generateLegalMoves(bbD4)).len == 0
+
+    var removed = pinned
+    discard removed.removePieceAt(Square.G7)
+    check removed.pinMask(Color.White, Square.D4) == bbRank4
+    check toSeq(removed.generateLegalMoves(bbD4)).len == 6
+
+    # Checks to both kings cannot be answered at once.
+    let checkmate = Board.fromFen("r6r/8/8/8/8/8/8/K6K w - - 0 1").get
+    check checkmate.isCheckmate
+
 suite "Perft":
   const positions = @[
     ("startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",

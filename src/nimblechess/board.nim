@@ -2459,6 +2459,170 @@ func fromEpd*(_: typedesc[Board], epd: string,
   let operations = ? board.setEpd(epd)
   ok((board, operations))
 
+func writeLeb128(data: var string, number: int) =
+  ## Appends a non-negative number in LEB128 encoding.
+  var n = number
+  while n > 127:
+    data.add(char((n and 127) or 128))
+    n = n shr 7
+  data.add(char(n))
+
+func readLeb128(data: string, offset: var int): int =
+  ## Reads an LEB128 encoded number and advances the offset.
+  var shift = 0
+  for _ in 0 ..< 5:
+    let byte = ord(data[offset])
+    inc offset
+    result = result or ((byte and 127) shl shift)
+    shift += 7
+    if (byte and 128) == 0:
+      break
+
+func pack*(board: Board, enPassant = EnPassantMode.Legal,
+           ignoreCounters = false): Result[string, string] =
+  ## Packs the position into a stable binary representation.
+  ##
+  ## The representation contains the pieces, side to move, castling rights,
+  ## en passant square and move counters, but not the move stack or the
+  ## `chess960` flag.
+  ##
+  ## If `ignoreCounters` is true, the position is packed as if the halfmove
+  ## clock was 0 and the fullmove number was 1.
+  ##
+  ## Returns an error if the position cannot be packed losslessly, for
+  ## example because the move counters are out of range or the selected en
+  ## passant square has no corresponding pushed pawn.
+  let halfmove = if ignoreCounters: 0 else: board.halfmoveClock
+  let fullmove = if ignoreCounters: 1 else: board.fullmoveNumber
+  if halfmove < 0 or halfmove > 0xFFFF_FFFF:
+    return err("half-move clock out of range for packed setup: " & $halfmove)
+  if fullmove < 1 or fullmove > 0xFFFF_FFFF:
+    return err("fullmove number out of range for packed setup: " & $fullmove)
+
+  let ep = epSquareFor(board, enPassant)
+  var pawnPushedTo =
+    if ep.isSome: some(Square(ord(ep.get) xor ord(Square.A2)))
+    else: none(Square)
+  let castling = cleanCastlingRights(board)
+
+  var nibbles: seq[int]
+  for square in scanForward(board.occupied):
+    let mask = bbSquares[square]
+    let pieceType = pieceTypeAt(board, square).get
+    let isWhite = (board.occupiedCo[Color.White] and mask) != bbEmpty
+    if pieceType == PieceType.Pawn and pawnPushedTo.isSome and
+        square == pawnPushedTo.get and isWhite == (squareRank(square) <= 3):
+      nibbles.add(12)
+      pawnPushedTo = none(Square)
+    elif pieceType == PieceType.Rook and (castling and mask) != bbEmpty:
+      nibbles.add(if isWhite: 13 else: 14)
+    elif pieceType == PieceType.King and not isWhite and
+        board.turn == Color.Black:
+      nibbles.add(15)
+    else:
+      nibbles.add((ord(pieceType) - 1) * 2 + (if isWhite: 0 else: 1))
+
+  if pawnPushedTo.isSome:
+    return err("en passant square without corresponding pawn: " &
+      squareName(ep.get))
+
+  var data: string
+  for i in countdown(7, 0):
+    data.add(char((board.occupied shr (i * 8)) and 0xFF))
+  nibbles.add(0)
+  var i = 0
+  while i + 1 < nibbles.len:
+    data.add(char(nibbles[i] or (nibbles[i + 1] shl 4)))
+    i += 2
+
+  let ply = 2 * (fullmove - 1) +
+    (if board.turn == Color.Black: 1 else: 0)
+  let brokenTurn = board.turn == Color.Black and
+    (board.kings and board.occupiedCo[Color.Black]) == bbEmpty
+  if halfmove > 0 or ply > 1 or brokenTurn:
+    writeLeb128(data, halfmove)
+  if ply > 1 or brokenTurn:
+    writeLeb128(data, ply)
+
+  while data.len > 0 and data[^1] == '\0':
+    data.setLen(data.len - 1)
+  ok(data)
+
+func unpack*(board: var Board, packed: string): Result[void, string] =
+  ## Sets the position from a packed binary representation.
+  ##
+  ## Clears the move stack and does not change the `chess960` flag.
+  ## Returns an error if the data is too long, encodes a different variant,
+  ## or uses move counters outside of the representable ranges.
+  if packed.len > 69:
+    return err("packed setup too long: " & $packed.len & " bytes")
+
+  # Pad so that malformed or truncated counters still read as zero bytes.
+  var buf = packed
+  while buf.len < 80:
+    buf.add('\0')
+
+  var occupied: uint64
+  for i in 0 ..< 8:
+    occupied = (occupied shl 8) or uint64(ord(buf[i]))
+
+  var offset = 8
+  var nibbles: seq[int]
+  for _ in 0 ..< (popcount(occupied) + 1) div 2:
+    let byte = ord(buf[offset])
+    nibbles.add(byte and 0x0F)
+    nibbles.add(byte shr 4)
+    inc offset
+
+  let halfmove = readLeb128(buf, offset)
+  let ply = readLeb128(buf, offset)
+  let variant = ord(buf[offset])
+
+  if halfmove > 0xFFFF_FFFF:
+    return err("half-move clock out of range in packed setup: " & $halfmove)
+  let fullmove = 1 + ply div 2
+  if fullmove > 0xFFFF_FFFF:
+    return err("fullmove number out of range in packed setup: " & $fullmove)
+  if variant != 0 and variant != 2 and variant != 3:
+    return err("unexpected variant in packed setup: " & $variant)
+
+  board.clear()
+  var i = 0
+  for square in scanForward(occupied):
+    let nibble = nibbles[i]
+    inc i
+    case nibble
+    of 0..11:
+      setPiece(board, square, PieceType(nibble div 2 + 1),
+        if nibble mod 2 == 0: Color.White else: Color.Black)
+    of 12:
+      board.epSquare = some(Square(ord(square) xor ord(Square.A2)))
+      setPiece(board, square, PieceType.Pawn,
+        if squareRank(square) <= 3: Color.White else: Color.Black)
+    of 13, 14:
+      board.castlingRights = board.castlingRights or bbSquares[square]
+      setPiece(board, square, PieceType.Rook,
+        if nibble == 13: Color.White else: Color.Black)
+    of 15:
+      board.turn = Color.Black
+      setPiece(board, square, PieceType.King, Color.Black)
+    else:
+      discard
+
+  if (ply and 1) != 0:
+    board.turn = Color.Black
+  board.halfmoveClock = halfmove
+  board.fullmoveNumber = fullmove
+  board.zobristHash = computeZobrist(board)
+  ok()
+
+func fromPacked*(_: typedesc[Board], packed: string,
+                 chess960 = false): Result[Board, string] =
+  ## Creates a board from a packed binary representation.
+  var board = initEmptyBoard(chess960)
+  ? board.unpack(packed)
+  ok(board)
+
 func `==`*(a, b: Board): bool =
   ## Boards are equal if their positions, ignoring the move stacks, are
   ## equal.
