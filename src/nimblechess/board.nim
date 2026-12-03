@@ -1,6 +1,6 @@
 ## A chess board with game state, rules and a move stack.
 
-import std/[bitops, options, parseutils, strutils]
+import std/[algorithm, bitops, math, options, parseutils, strutils, tables]
 import regex
 import ./baseboard
 import ./move
@@ -21,6 +21,29 @@ type
       ## Include the en passant square after every double pawn push.
     Xfen
       ## Include the en passant square if the capture is pseudo-legal.
+
+type
+  EpdValueKind* {.pure.} = enum
+    ## The kind of an EPD operation operand.
+    Empty
+    Text
+    Integer
+    Decimal
+    SingleMove
+    MoveList
+
+  EpdValue* = object
+    ## The operand of an EPD operation.
+    case kind*: EpdValueKind
+    of Empty: discard
+    of Text: text*: string
+    of Integer: integer*: int
+    of Decimal: decimal*: float
+    of SingleMove: move*: Move
+    of MoveList: moves*: seq[Move]
+
+  EpdOperations* = OrderedTable[string, EpdValue]
+    ## The operations of an EPD, keyed by opcode.
 
 type
   Board* = object
@@ -1716,8 +1739,9 @@ func epSquareFor(board: Board, mode: EnPassantMode): Option[Square] =
   of EnPassantMode.Xfen:
     if hasPseudoLegalEnPassant(board): board.epSquare else: none(Square)
 
-func epd*(board: Board, shredder = false,
-          enPassant = EnPassantMode.Legal, promoted = false): string =
+func epdPosition(board: Board, shredder = false,
+                 enPassant = EnPassantMode.Legal,
+                 promoted = false): string =
   ## Gets the position part of an EPD, without the move counters.
   ##
   ## By default only fully legal en passant squares are included. Pass
@@ -1743,7 +1767,7 @@ func fen*(board: Board, shredder = false,
   ## By default only fully legal en passant squares are included. See `epd`
   ## for the formatting options.
   @[
-    epd(board, shredder, enPassant, promoted),
+    epdPosition(board, shredder, enPassant, promoted),
     $board.halfmoveClock,
     $board.fullmoveNumber,
   ].join(" ")
@@ -2112,6 +2136,328 @@ func fromChess960Pos*(_: typedesc[Board],
   var board = initEmptyBoard(chess960 = true)
   board.setChess960Pos(scharnagl)
   ok(board)
+
+func validateEpdOpcode(opcode: string): Result[void, string] =
+  ## Validates an EPD opcode.
+  if opcode.len == 0:
+    return err("empty string is not a valid epd opcode")
+  if opcode == "-":
+    return err("dash (-) is not a valid epd opcode")
+  if opcode[0] notin {'a'..'z', 'A'..'Z'}:
+    return err("expected epd opcode to start with a letter, got: " & opcode)
+  for c in opcode:
+    if c in {' ', '\t', '\r', '\n'}:
+      return err("invalid character in epd opcode: " & opcode)
+  ok()
+
+func escapeEpdString(text: string): string =
+  ## Escapes a string operand for EPD output.
+  result = text.replace("\\", "\\\\")
+  result = result.replace("\t", "\\t")
+  result = result.replace("\r", "\\r")
+  result = result.replace("\n", "\\n")
+  result = result.replace("\"", "\\\"")
+
+func epdValue*(): EpdValue =
+  ## Creates an EPD operand without a value.
+  EpdValue(kind: EpdValueKind.Empty)
+
+func epdValue*(text: string): EpdValue =
+  ## Creates a string EPD operand.
+  EpdValue(kind: EpdValueKind.Text, text: text)
+
+func epdValue*(number: int): EpdValue =
+  ## Creates an integer EPD operand.
+  EpdValue(kind: EpdValueKind.Integer, integer: number)
+
+func epdValue*(number: float): EpdValue =
+  ## Creates a floating point EPD operand.
+  EpdValue(kind: EpdValueKind.Decimal, decimal: number)
+
+func epdValue*(move: Move): EpdValue =
+  ## Creates a single move EPD operand.
+  EpdValue(kind: EpdValueKind.SingleMove, move: move)
+
+func epdValue*(moves: openArray[Move]): EpdValue =
+  ## Creates a move list EPD operand.
+  EpdValue(kind: EpdValueKind.MoveList, moves: @moves)
+
+func epdOperations(board: Board,
+                   operations: openArray[(string, EpdValue)]): string =
+  ## Formats EPD operations, including the trailing semicolons.
+  var parts: seq[string]
+  for (opcode, operand) in operations:
+    doAssert validateEpdOpcode(opcode).isOk,
+      "invalid epd opcode: " & opcode
+
+    var entry = opcode
+    case operand.kind
+    of EpdValueKind.Empty:
+      discard
+    of EpdValueKind.Text:
+      entry.add(" \"" & escapeEpdString(operand.text) & "\"")
+    of EpdValueKind.Integer:
+      entry.add(" " & $operand.integer)
+    of EpdValueKind.Decimal:
+      doAssert classify(operand.decimal) notin {fcNan, fcInf, fcNegInf},
+        "expected numeric epd operand to be finite"
+      entry.add(" " & $operand.decimal)
+    of EpdValueKind.SingleMove:
+      entry.add(" " & board.san(operand.move))
+    of EpdValueKind.MoveList:
+      if opcode == "pv":
+        var position = board
+        clearStack(position)
+        for move in operand.moves:
+          entry.add(" " & position.san(move))
+          position.push(move)
+      elif opcode in ["am", "bm"]:
+        var notations: seq[string]
+        for move in operand.moves:
+          notations.add(board.san(move))
+        notations.sort()
+        for notation in notations:
+          entry.add(" " & notation)
+      else:
+        doAssert false,
+          "epd operation " & opcode & " does not accept multiple moves"
+    parts.add(entry & ";")
+
+  parts.join(" ")
+
+func epd*(board: Board, operations: openArray[(string, EpdValue)] = [],
+          shredder = false, enPassant = EnPassantMode.Legal,
+          promoted = false): string =
+  ## Gets an EPD representation of the position with optional operations.
+  ##
+  ## The operations are given as opcode and operand pairs. Move operands are
+  ## formatted in standard algebraic notation. The `pv` operation accepts a
+  ## move list and `am` and `bm` accept a move list that is sorted by
+  ## notation.
+  ##
+  ## See `epdPosition` for the position formatting options.
+  result = epdPosition(board, shredder, enPassant, promoted)
+  if operations.len > 0:
+    result.add(" " & epdOperations(board, operations))
+
+func numberOperand(value: EpdValue): Option[string] =
+  case value.kind
+  of EpdValueKind.Integer: some($value.integer)
+  of EpdValueKind.Decimal: some($value.decimal)
+  of EpdValueKind.Text: some(value.text)
+  else: none(string)
+
+func parseEpdOperations(operationsPart: string,
+                        baseFen: string,
+                        chess960: bool): Result[EpdOperations, string] =
+  ## Parses the operation part of an EPD.
+  type State = enum Opcode, AfterOpcode, Numeric, Quoted, QuotedEscape, San
+
+  var operations: EpdOperations
+  var state = State.Opcode
+  var opcode = ""
+  var operand = ""
+
+  var position = Board()
+  var hasPosition = false
+
+  template ensurePosition() =
+    if not hasPosition:
+      let res = Board.fromFen(baseFen, chess960)
+      if res.isErr:
+        return err(res.error)
+      position = res.get
+      hasPosition = true
+
+  for i in 0 .. operationsPart.len:
+    let atEnd = i == operationsPart.len
+    let ch = if atEnd: '\0' else: operationsPart[i]
+
+    case state
+    of State.Opcode:
+      if atEnd or ch == ';':
+        if opcode == "-":
+          opcode = ""
+        elif opcode.len > 0:
+          let check = validateEpdOpcode(opcode)
+          if check.isErr:
+            return err(check.error)
+          operations[opcode] =
+            if opcode in ["pv", "am", "bm"]:
+              EpdValue(kind: EpdValueKind.MoveList)
+            else:
+              EpdValue(kind: EpdValueKind.Empty)
+          opcode = ""
+      elif ch in {' ', '\t', '\r', '\n'}:
+        if opcode == "-":
+          opcode = ""
+        elif opcode.len > 0:
+          let check = validateEpdOpcode(opcode)
+          if check.isErr:
+            return err(check.error)
+          state = State.AfterOpcode
+      else:
+        opcode.add(ch)
+
+    of State.AfterOpcode:
+      if atEnd or ch == ';':
+        if opcode.len > 0:
+          operations[opcode] =
+            if opcode in ["pv", "am", "bm"]:
+              EpdValue(kind: EpdValueKind.MoveList)
+            else:
+              EpdValue(kind: EpdValueKind.Empty)
+          opcode = ""
+        state = State.Opcode
+      elif ch in {' ', '\t', '\r', '\n'}:
+        discard
+      elif ch == '"':
+        state = State.Quoted
+      elif ch in {'+', '-', '.', '0'..'9'}:
+        operand = $ch
+        state = State.Numeric
+      else:
+        operand = $ch
+        state = State.San
+
+    of State.Numeric:
+      if operand == "-" and ch == '-':
+        operand.add(ch)
+        state = State.San
+      elif atEnd or ch == ';':
+        if '.' in operand or 'e' in operand or 'E' in operand:
+          var value: float
+          if parseFloat(operand, value) != operand.len:
+            return err("invalid numeric operand for epd operation " &
+              opcode & ": " & operand)
+          if classify(value) in {fcNan, fcInf, fcNegInf}:
+            return err("expected numeric epd operand to be finite, got: " &
+              operand)
+          operations[opcode] = EpdValue(kind: EpdValueKind.Decimal,
+                                        decimal: value)
+        else:
+          var value: int
+          if parseInt(operand, value) != operand.len:
+            return err("invalid numeric operand for epd operation " &
+              opcode & ": " & operand)
+          operations[opcode] = EpdValue(kind: EpdValueKind.Integer,
+                                        integer: value)
+        opcode = ""
+        operand = ""
+        state = State.Opcode
+      else:
+        operand.add(ch)
+
+    of State.Quoted:
+      if atEnd or ch == '"':
+        operations[opcode] = EpdValue(kind: EpdValueKind.Text, text: operand)
+        opcode = ""
+        operand = ""
+        state = State.Opcode
+      elif ch == '\\':
+        state = State.QuotedEscape
+      else:
+        operand.add(ch)
+
+    of State.QuotedEscape:
+      if atEnd:
+        operations[opcode] = EpdValue(kind: EpdValueKind.Text, text: operand)
+        opcode = ""
+        operand = ""
+        state = State.Opcode
+      elif ch == 'r':
+        operand.add('\r')
+        state = State.Quoted
+      elif ch == 'n':
+        operand.add('\n')
+        state = State.Quoted
+      elif ch == 't':
+        operand.add('\t')
+        state = State.Quoted
+      else:
+        operand.add(ch)
+        state = State.Quoted
+
+    of State.San:
+      if atEnd or ch == ';':
+        ensurePosition()
+        if opcode == "pv":
+          var moves: seq[Move]
+          var variation = position
+          for token in operand.splitWhitespace():
+            let parsed = variation.parseSan(token)
+            if parsed.isErr:
+              return err(parsed.error)
+            moves.add(parsed.get)
+            variation.push(parsed.get)
+          operations[opcode] = EpdValue(kind: EpdValueKind.MoveList,
+                                        moves: moves)
+        elif opcode in ["am", "bm"]:
+          var moves: seq[Move]
+          for token in operand.splitWhitespace():
+            let parsed = position.parseSan(token)
+            if parsed.isErr:
+              return err(parsed.error)
+            moves.add(parsed.get)
+          operations[opcode] = EpdValue(kind: EpdValueKind.MoveList,
+                                        moves: moves)
+        else:
+          let parsed = position.parseSan(operand)
+          if parsed.isErr:
+            return err(parsed.error)
+          operations[opcode] = EpdValue(kind: EpdValueKind.SingleMove,
+                                        move: parsed.get)
+        opcode = ""
+        operand = ""
+        state = State.Opcode
+      else:
+        operand.add(ch)
+
+  ok(operations)
+
+func setEpd*(board: var Board,
+             epd: string): Result[EpdOperations, string] =
+  ## Parses an EPD and sets up the position.
+  ##
+  ## If present, `hmvc` and `fmvn` set the halfmove clock and fullmove
+  ## number. Otherwise they default to `0` and `1`. Returns the parsed
+  ## operations.
+  let stripped = epd.strip()
+  let cleaned = stripped.strip(leading = false, chars = {';'})
+  let parts = cleaned.splitWhitespace(4)
+
+  if parts.len > 4:
+    let operationsPart = parts[^1]
+    let base = parts[0 ..< 4]
+    let baseFen = base.join(" ") & " 0 1"
+    let operations = ? parseEpdOperations(operationsPart, baseFen,
+                                          board.chess960)
+
+    var halfmove = "0"
+    var fullmove = "1"
+    if operations.hasKey("hmvc"):
+      let value = numberOperand(operations["hmvc"])
+      if value.isNone:
+        return err("expected a number for epd operation hmvc")
+      halfmove = value.get
+    if operations.hasKey("fmvn"):
+      let value = numberOperand(operations["fmvn"])
+      if value.isNone:
+        return err("expected a number for epd operation fmvn")
+      fullmove = value.get
+
+    ? board.setFen(base.join(" ") & " " & halfmove & " " & fullmove)
+    ok(operations)
+  else:
+    ? board.setFen(epd)
+    ok(EpdOperations())
+
+func fromEpd*(_: typedesc[Board], epd: string,
+              chess960 = false): Result[(Board, EpdOperations), string] =
+  ## Creates a board and operations from an EPD.
+  var board = initEmptyBoard(chess960)
+  let operations = ? board.setEpd(epd)
+  ok((board, operations))
 
 func `==`*(a, b: Board): bool =
   ## Boards are equal if their positions, ignoring the move stacks, are
