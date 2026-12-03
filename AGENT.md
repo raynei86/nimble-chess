@@ -19,7 +19,7 @@ change.
 Requirements: Nim >= 2.4.0, Nimble.
 
 ```bash
-nimble test                              # all test files (19)
+nimble test                              # all test files (20)
 nim c -r tests/tboard.nim                # a single suite
 
 # Perft benchmark (release build recommended)
@@ -53,9 +53,12 @@ Core library (`src/nimblechess/`):
 | `baseboard.nim` | `BaseBoard`: placement, board FEN, Chess960 setup, attacks, pins |
 | `zobrist.nim`   | deterministic Zobrist key tables                                 |
 | `board.nim`     | `Board`: rules, movegen, history, FEN/EPD/SAN/UCI/pack, game end |
+| `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
+| `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
 
-`src/nimblechess.nim` re-exports the core modules only. The engine protocol
-layer is imported separately:
+`src/nimblechess.nim` re-exports the core modules only. Polyglot, PGN, and
+the engine protocol layer are imported separately (`nimblechess/polyglot`,
+`nimblechess/pgn`, `nimblechess/engine`):
 
 | Module                       | Contents                                                                                  |
 |------------------------------|-------------------------------------------------------------------------------------------|
@@ -106,6 +109,14 @@ Polyglot (`nimblechess/polyglot`): `polyglotHash`, `PolyglotEntry`,
 `findAll`, `find`, `choice`, `weightedChoice`. Board-context lookups convert
 castling notation and filter illegal moves; key-only lookups return raw
 entries.
+
+PGN (`nimblechess/pgn`): `PgnGame`, `PgnNode`, `Headers`, `initGame`,
+`withoutTagRoster`, `readGame`, `readGames`, `toPgn`, `$`, `fromBoard`,
+`setup`, `addVariation`, `addLine`, `mainline`, `mainlineMoves`,
+`game.board(node)`, `game.turn(node)`, `game.san(node)`, plus
+`TimeControl` parsing/formatting and the `eval`/`clock`/`emt` annotation
+helpers. `toPgn` takes `PgnWriteOptions` (headers/comments/variations/nags/
+columns).
 
 ## Design decisions and invariants
 
@@ -163,6 +174,12 @@ entries.
   search hash into `std/hashes`.
 - Polyglot uses its own 781-key table in `polyglot.nim`; `polyglotHash` is
   unrelated to `Board.zobrist` and is only for opening books.
+- PGN trees use `ref PgnNode` nodes; `PgnGame` itself is a value object with
+  headers and a root node. Nodes do not point back to the game, so operations
+  that need the position take the game (`game.board(node)`).
+- PGN headers are an `OrderedTable`; the writer emits the roster first, then
+  other tags in insertion order. PGN parsing is deliberately tolerant and
+  collects errors in `game.errors` instead of failing the whole input.
 - Mutating public bitboards directly (e.g. `board.pawns = ...`) bypasses the
   cache; use the provided mutators.
 
@@ -184,7 +201,7 @@ entries.
 
 ## Testing and validation
 
-- `nimble test` runs all 19 test files. All currently pass.
+- `nimble test` runs all 20 test files. All currently pass.
 - Perft coverage: startpos d5, Kiwipete d4, positions 3-6, plus mirrored.
   Benchmark counts and throughput are in `bench/perft.nim` (about 8.2-8.5
   Mnps on the development machine).
@@ -195,8 +212,10 @@ entries.
   `/tmp/opencode/boardtest/` (ephemeral) and covered: perft, Zobrist walks,
   status/material/mate (6k positions), repetition/outcome (47k plies), FEN
   modes (5k), UCI moves (265k), SAN/LAN (31k moves), EPD (1,757),
-  pack/unpack (916), and Polyglot (2,584 cases over `performance.bin` and
-  `lasker-trap.bin`). Recreate them if behavior needs re-verification.
+  pack/unpack (916), Polyglot (2,584 cases over `performance.bin` and
+  `lasker-trap.bin`), and PGN (18 reference games compared structurally and
+  against the default exporter). Recreate them if behavior needs
+  re-verification.
 - `bench/dangerous_perft` and `bench/normal_perft` are untracked binaries,
   not source.
 
@@ -222,11 +241,12 @@ Done:
   UCI helpers, binary pack/unpack.
 - Chess960 setup and notation.
 - Polyglot hashing and opening book reading.
+- PGN reading/writing with headers, variations, comments, NAGs, clock/eval/
+  emt annotations, and time controls.
 - Engine protocol helpers and a demo UCI engine.
 
 Not done / planned:
 
-- PGN support (`Game`, parser/writer, variations, comments, NAGs).
 - Syzygy tablebases.
 - A strong engine (search/eval/TT/time management) and asynchronous UCI.
 - Other Lichess variants (Crazyhouse, Three-check, Antichess, Atomic, Horde,
@@ -242,6 +262,11 @@ Known caveats:
 - `pack` accepts variants 2/3 on unpack but never emits them.
 - The repo is standard-chess oriented; `status` never returns
   `Status.Variant`.
+- PGN has no visitor/`accept` infrastructure, exporter classes, arrows
+  (`[%csl]`/`[%cal]`), or streaming `readHeaders`/`skipGame`. `readGame`
+  parses the input string and returns its first game.
+- Only standard and Chess960 boards are understood when a PGN header names a
+  variant; other variants are preserved as headers but not dispatched.
 
 ## Working conventions for agents
 
@@ -257,5 +282,5 @@ Known caveats:
   unless explicitly asked.
 - When changing dependency declarations, regenerate `nimble.lock`.
 - Prefer differential tests against `python-chess` for
-  behavioral changes, especially movegen, status, repetition, SAN, EPD, and
-  packing.
+  behavioral changes, especially movegen, status, repetition, SAN, EPD,
+  packing, Polyglot hashing/books, and PGN parsing/export.
