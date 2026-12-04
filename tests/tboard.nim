@@ -408,6 +408,60 @@ suite "Board":
     let checkmate = Board.fromFen("r6r/8/8/8/8/8/8/K6K w - - 0 1").get
     check checkmate.isCheckmate
 
+  test "quiet and capture partition":
+    let positions = [
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+      "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+      "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3",
+      "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+      "n3k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+      "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1",
+      "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3",
+      "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    ]
+
+    for fen in positions:
+      let board = Board.fromFen(fen).get
+      let legal = toSeq(board.generateLegalMoves())
+      let captures = toSeq(board.generateLegalCaptures())
+      let quiets = toSeq(board.generateLegalQuietMoves())
+
+      check captures.len + quiets.len == legal.len
+      for move in captures:
+        check board.isCapture(move)
+        check move notin quiets
+      for move in quiets:
+        check not board.isCapture(move)
+        check move notin captures
+      for move in legal:
+        check (move in captures) xor (move in quiets)
+
+      let pseudo = toSeq(board.generatePseudoLegalMoves())
+      let pseudoCaptures = toSeq(board.generatePseudoLegalCaptures())
+      let pseudoQuiets = toSeq(board.generatePseudoLegalQuietMoves())
+
+      check pseudoCaptures.len + pseudoQuiets.len == pseudo.len
+      for move in pseudoCaptures:
+        check board.isCapture(move)
+        check move notin pseudoQuiets
+      for move in pseudoQuiets:
+        check not board.isCapture(move)
+        check move notin pseudoCaptures
+      for move in pseudo:
+        check (move in pseudoCaptures) xor (move in pseudoQuiets)
+
+    # Castling is a quiet move.
+    let castle = Board.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").get
+    let castleQuiets = toSeq(castle.generateLegalQuietMoves())
+    check Move.fromUci("e1g1").get in castleQuiets
+    check Move.fromUci("e1c1").get in castleQuiets
+
+    # En passant is a capture, not a quiet move.
+    let ep = Board.fromFen(
+      "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3").get
+    check Move.fromUci("e5d6").get in toSeq(ep.generateLegalCaptures())
+    check Move.fromUci("e5d6").get notin toSeq(ep.generateLegalQuietMoves())
+
 suite "Perft":
   const positions = @[
     ("startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",

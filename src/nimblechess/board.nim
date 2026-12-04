@@ -1022,6 +1022,24 @@ iterator generatePseudoLegalCaptures*(board: Board,
   for move in generatePseudoLegalEp(board, fromMask, toMask):
     yield move
 
+func quietTargetMask(board: Board): Bitboard =
+  ## Target squares for non-capture moves. Castling rook squares are included
+  ## because castling generation uses the rook square as its target, and the
+  ## en passant square is excluded because en passant is a capture.
+  let epMask =
+    if board.epSquare.isSome: bbSquares[board.epSquare.get] else: bbEmpty
+  let castling = board.cleanCastlingRights and board.occupiedCo[board.turn]
+  ((not board.occupied) or castling) and not epMask
+
+iterator generatePseudoLegalQuietMoves*(board: Board,
+                                        fromMask: Bitboard = bbAll,
+                                        toMask: Bitboard = bbAll): Move =
+  ## Yields the pseudo-legal non-captures, including castling and non-capture
+  ## promotions.
+  for move in generatePseudoLegalMoves(board, fromMask,
+      toMask and quietTargetMask(board)):
+    yield move
+
 iterator generateEvasions(board: Board, king: Square, checkers: Bitboard,
                           fromMask: Bitboard = bbAll,
                           toMask: Bitboard = bbAll): Move =
@@ -1288,6 +1306,15 @@ iterator generateLegalCaptures*(board: Board, fromMask: Bitboard = bbAll,
       toMask and board.occupiedCo[opponent(board.turn)]):
     yield move
   for move in generateLegalEp(board, fromMask, toMask):
+    yield move
+
+iterator generateLegalQuietMoves*(board: Board,
+                                  fromMask: Bitboard = bbAll,
+                                  toMask: Bitboard = bbAll): Move =
+  ## Yields the legal non-captures, including castling and non-capture
+  ## promotions.
+  for move in generateLegalMoves(board, fromMask,
+      toMask and quietTargetMask(board)):
     yield move
 
 iterator legalMoves*(board: Board): Move =

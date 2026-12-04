@@ -132,6 +132,10 @@ columns).
   True`), so never assume raw ordinals match.
 - **`Status` is a set.** `set[Status]`; empty is valid, so there is no
   `Valid` member. Never emitted: `Status.Variant` (variants are out of scope).
+- **Captures and quiets partition move generation.** Use
+  `generateLegalCaptures`/`generateLegalQuietMoves` (or the pseudo-legal
+  variants) instead of filtering `isCapture` over all moves. The quiet mask
+  must include our castling rook squares and exclude the en passant square.
 - **`SquareSet` is `distinct Bitboard`.** Uses set semantics (`+`, `*`, `-`,
   `<=`) and `<<`/`>>` for shifts because `shl`/`shr` cannot be overloaded.
 - **Absence is `Option`.** Use `Option[T]` for values that may not exist.
