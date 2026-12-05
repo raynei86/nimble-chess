@@ -318,6 +318,108 @@ func formatGo*(limit: Limit, rootMoves = none(seq[Move]), ponder = false,
         parts.add(move.uci)
   parts.join(" ")
 
+type
+  GoParameters* = object
+    ## Parsed parameters of a UCI `go` command.
+    limit*: Limit
+    ponder*: bool
+    infinite*: bool
+    rootMoves*: Option[seq[Move]]
+      ## `some(@[])` means an explicit empty `searchmoves` list;
+      ## `none` means no root-move restriction.
+
+func isGoKeyword(token: string): bool =
+  token in ["ponder", "infinite", "wtime", "btime", "winc", "binc",
+            "movestogo", "depth", "nodes", "mate", "movetime",
+            "searchmoves"]
+
+proc readGoInt(token, name: string, positive: bool): Result[int, string] =
+  var value: int
+  if not tryParseInt(token, value):
+    return err("invalid value for go parameter '" & name & "': " & token)
+  if positive and value <= 0:
+    return err("go parameter '" & name & "' must be positive")
+  if not positive and value < 0:
+    return err("go parameter '" & name & "' must be non-negative")
+  ok(value)
+
+proc parseGo*(board: Board, args: string): Result[GoParameters, string] =
+  ## Parses the arguments of a UCI `go` command.
+  ##
+  ## `args` is the part after `go`. Unknown tokens are ignored. The board is
+  ## used to validate the moves of a `searchmoves` list.
+  var params = GoParameters(limit: initLimit())
+  var rest = args
+
+  template takeValue(name: string): untyped =
+    let (valueToken, afterValue) = nextToken(rest)
+    if valueToken.len == 0:
+      return err("missing value for go parameter '" & name & "'")
+    rest = afterValue
+    valueToken
+
+  while rest.len > 0:
+    let (token, after) = nextToken(rest)
+    if token.len == 0:
+      break
+    rest = after
+
+    case token
+    of "ponder":
+      params.ponder = true
+    of "infinite":
+      params.infinite = true
+    of "wtime", "btime", "winc", "binc", "movetime":
+      let valueToken = takeValue(token)
+      let parsed = readGoInt(valueToken, token, positive = false)
+      if parsed.isErr:
+        return err(parsed.error)
+      let seconds = float(parsed.get) / 1000.0
+      case token
+      of "wtime": params.limit.whiteClock = some(seconds)
+      of "btime": params.limit.blackClock = some(seconds)
+      of "winc": params.limit.whiteInc = some(seconds)
+      of "binc": params.limit.blackInc = some(seconds)
+      of "movetime": params.limit.time = some(seconds)
+      else: discard
+    of "movestogo", "depth", "nodes", "mate":
+      let valueToken = takeValue(token)
+      let parsed = readGoInt(valueToken, token, positive = true)
+      if parsed.isErr:
+        return err(parsed.error)
+      let value = parsed.get
+      case token
+      of "movestogo": params.limit.remainingMoves = some(value)
+      of "depth": params.limit.depth = some(value)
+      of "nodes": params.limit.nodes = some(value)
+      of "mate": params.limit.mate = some(value)
+      else: discard
+    of "searchmoves":
+      var moves: seq[Move]
+      var sawEmpty = false
+      while rest.len > 0:
+        let (moveToken, moveRest) = nextToken(rest)
+        if moveToken.len == 0:
+          break
+        if isGoKeyword(moveToken):
+          break
+        if moveToken == "0000":
+          if moves.len > 0:
+            return err("invalid searchmove: 0000")
+          sawEmpty = true
+        else:
+          let parsed = board.parseUci(moveToken)
+          if parsed.isErr:
+            return err("illegal searchmove: " & moveToken & ": " &
+              parsed.error)
+          moves.add(parsed.get)
+        rest = moveRest
+      params.rootMoves = some(moves)
+    else:
+      discard
+
+  ok(params)
+
 func setOptionCommand*(name: string, value: ConfigValue): string =
   ## Formats a UCI `setoption` command.
   result = "setoption name " & name

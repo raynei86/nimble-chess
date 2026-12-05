@@ -74,6 +74,82 @@ suite "UCI text":
     check formatGo(initLimit(depth = some(0), nodes = some(0),
       mate = some(0))) == "go depth 1 nodes 1 mate 1"
 
+  test "parse go":
+    let board = initBoard()
+
+    let empty = parseGo(board, "")
+    check empty.isOk
+    check empty.get.limit.time.isNone
+    check empty.get.limit.depth.isNone
+    check not empty.get.ponder
+    check not empty.get.infinite
+    check empty.get.rootMoves.isNone
+
+    let parsed = parseGo(board,
+      "wtime 1000 btime 2500 winc 50 binc 100 movestogo 40 " &
+      "depth 6 nodes 1000 mate 3 movetime 1500").get
+    check parsed.limit.whiteClock == some(1.0)
+    check parsed.limit.blackClock == some(2.5)
+    check parsed.limit.whiteInc == some(0.05)
+    check parsed.limit.blackInc == some(0.1)
+    check parsed.limit.remainingMoves == some(40)
+    check parsed.limit.depth == some(6)
+    check parsed.limit.nodes == some(1000)
+    check parsed.limit.mate == some(3)
+    check parsed.limit.time == some(1.5)
+
+    let flags = parseGo(board, "ponder infinite").get
+    check flags.ponder
+    check flags.infinite
+
+    # Unknown tokens are ignored; duplicate parameters use the last value.
+    let duplicates = parseGo(board, "depth 3 foo bar 7 depth 5").get
+    check duplicates.limit.depth == some(5)
+    check parseGo(board, "perft 5").get.limit.depth.isNone
+
+    # Searchmoves stop at the next recognized keyword.
+    let moves = parseGo(board, "searchmoves e2e4 g1f3 depth 4").get
+    check moves.limit.depth == some(4)
+    check moves.rootMoves == some(@[uciMove("e2e4"), uciMove("g1f3")])
+
+    let emptyMoves = parseGo(board, "searchmoves 0000").get
+    check emptyMoves.rootMoves == some(newSeq[Move]())
+    let bareMoves = parseGo(board, "searchmoves").get
+    check bareMoves.rootMoves == some(newSeq[Move]())
+
+    # Round trip through formatGo.
+    let limit = initLimit(whiteClock = some(1.0), blackClock = some(2.0),
+      whiteInc = some(0.05), blackInc = some(0.1), remainingMoves = some(20),
+      depth = some(6), nodes = some(1000), mate = some(2), time = some(1.5))
+    let roundTrip = parseGo(board,
+      formatGo(limit, rootMoves = some(@[uciMove("e2e4")]),
+               ponder = true)).get
+    check roundTrip.limit.whiteClock == some(1.0)
+    check roundTrip.limit.blackClock == some(2.0)
+    check roundTrip.limit.whiteInc == some(0.05)
+    check roundTrip.limit.blackInc == some(0.1)
+    check roundTrip.limit.remainingMoves == some(20)
+    check roundTrip.limit.depth == some(6)
+    check roundTrip.limit.nodes == some(1000)
+    check roundTrip.limit.mate == some(2)
+    check roundTrip.limit.time == some(1.5)
+    check roundTrip.ponder
+    check roundTrip.rootMoves == some(@[uciMove("e2e4")])
+
+    let emptyRootMoves = parseGo(board,
+      formatGo(initLimit(), rootMoves = some(newSeq[Move]()))).get
+    check emptyRootMoves.rootMoves == some(newSeq[Move]())
+
+    let infinite = parseGo(board, formatGo(initLimit(), infinite = true)).get
+    check infinite.infinite
+
+    for args in ["depth", "depth x", "depth 0", "nodes 0", "mate 0",
+                 "movestogo 0", "wtime", "wtime -1", "btime -1",
+                 "winc -1", "binc -1", "movetime -1",
+                 "searchmoves e2e5", "searchmoves e2e4 e7e5",
+                 "searchmoves e2e4 0000"]:
+      check parseGo(board, args).isErr
+
   test "setoption command":
     check setOptionCommand("Hash", configValue(32)) ==
       "setoption name Hash value 32"

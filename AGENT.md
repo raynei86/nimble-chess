@@ -68,7 +68,7 @@ the engine protocol layer are imported separately (`nimblechess/polyglot`,
 | `engine/options.nim`         | `ConfigValue`, `EngineOption`, `UciOptionMap`, `ConfigMapping`                            |
 | `engine/limit.nim`           | `Limit` (time/depth/nodes/mate/clocks/remaining moves)                                    |
 | `engine/info.nim`            | `Info` flags, `InfoKey`/`InfoValue`/`InfoDict`, `BestMove`, `PlayResult`, `Opponent`      |
-| `engine/uci.nim`             | UCI text helpers: tokenizing, info/bestmove/option/id parsing, `position`/`go` formatting |
+| `engine/uci.nim`             | UCI text helpers: tokenizing, `go` parsing, info/bestmove/option/id parsing, `position`/`go` formatting |
 
 Other directories:
 
@@ -117,6 +117,13 @@ PGN (`nimblechess/pgn`): `PgnGame`, `PgnNode`, `Headers`, `initGame`,
 `TimeControl` parsing/formatting and the `eval`/`clock`/`emt` annotation
 helpers. `toPgn` takes `PgnWriteOptions` (headers/comments/variations/nags/
 columns).
+
+Engine (`nimblechess/engine`): `Limit`, `Score`/`PovScore`, `Wdl`/`PovWdl`,
+`EngineOption`/`UciOptionMap`, `Info`/`InfoDict`, `BestMove`, and
+`parseGo(board, args): Result[GoParameters, string]`. `GoParameters` holds
+a `Limit`, `ponder`, `infinite`, and optional `rootMoves`. `go` times are
+parsed as milliseconds and stored as seconds; count parameters must be
+positive, and unknown tokens are ignored.
 
 ## Design decisions and invariants
 
