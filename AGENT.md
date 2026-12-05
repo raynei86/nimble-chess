@@ -68,7 +68,7 @@ the engine protocol layer are imported separately (`nimblechess/polyglot`,
 | `engine/options.nim`         | `ConfigValue`, `EngineOption`, `UciOptionMap`, `ConfigMapping`                            |
 | `engine/limit.nim`           | `Limit` (time/depth/nodes/mate/clocks/remaining moves)                                    |
 | `engine/info.nim`            | `Info` flags, `InfoKey`/`InfoValue`/`InfoDict`, `BestMove`, `PlayResult`, `Opponent`      |
-| `engine/uci.nim`             | UCI text helpers: tokenizing, `go` parsing, info/bestmove/option/id parsing, `position`/`go` formatting |
+| `engine/uci.nim`             | UCI text helpers: tokenizing, `go`/`position` parsing, info/bestmove/option/id parsing, formatting |
 
 Other directories:
 
@@ -120,10 +120,14 @@ columns).
 
 Engine (`nimblechess/engine`): `Limit`, `Score`/`PovScore`, `Wdl`/`PovWdl`,
 `EngineOption`/`UciOptionMap`, `Info`/`InfoDict`, `BestMove`, and
-`parseGo(board, args): Result[GoParameters, string]`. `GoParameters` holds
-a `Limit`, `ponder`, `infinite`, and optional `rootMoves`. `go` times are
-parsed as milliseconds and stored as seconds; count parameters must be
-positive, and unknown tokens are ignored.
+`parseGo(board, args): Result[GoParameters, string]` and
+`parsePosition(args, chess960 = false): Result[Board, string]`.
+`GoParameters` holds a `Limit`, `ponder`, `infinite`, and optional
+`rootMoves`. `go` times are parsed as milliseconds and stored as seconds;
+count parameters must be positive, and unknown tokens are ignored.
+`parsePosition` accepts `startpos` or `fen` with 4-6 FEN fields, applies
+`moves`, rejects null moves, and returns a board with its move stack and
+Zobrist hash.
 
 ## Design decisions and invariants
 

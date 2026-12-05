@@ -234,6 +234,66 @@ proc parseUciBestMove*(board: Board, args: string): BestMove =
 
   initBestMove(move = some(move), ponder = ponder)
 
+func parsePosition*(args: string, chess960 = false): Result[Board, string] =
+  ## Parses the arguments of a UCI `position` command.
+  ##
+  ## `args` is the part after `position`. Returns a board with the starting
+  ## position and the moves applied.
+  var rest = args
+
+  let (kind, afterKind) = nextToken(rest)
+  if kind.len == 0:
+    return err("missing position kind")
+  rest = afterKind
+
+  var board: Board
+  case kind
+  of "startpos":
+    board = initBoard(chess960)
+  of "fen":
+    var fenParts: seq[string]
+    var remaining = rest
+    while remaining.len > 0:
+      let (token, after) = nextToken(remaining)
+      if token.len == 0:
+        break
+      if token == "moves":
+        break
+      fenParts.add(token)
+      remaining = after
+
+    if fenParts.len < 4:
+      return err("incomplete fen")
+    if fenParts.len > 6:
+      return err("too many fen fields")
+    let parsed = Board.fromFen(fenParts.join(" "), chess960 = chess960)
+    if parsed.isErr:
+      return err(parsed.error)
+    board = parsed.get
+    rest = remaining
+  else:
+    return err("expected 'startpos' or 'fen'")
+
+  let (keyword, afterKeyword) = nextToken(rest)
+  if keyword.len == 0:
+    return ok(board)
+  if keyword != "moves":
+    return err("expected 'moves'")
+  rest = afterKeyword
+
+  while rest.len > 0:
+    let (token, after) = nextToken(rest)
+    if token.len == 0:
+      break
+    if token == "0000":
+      return err("null moves are not allowed in position")
+    let pushed = board.pushUci(token)
+    if pushed.isErr:
+      return err("illegal move " & token & ": " & pushed.error)
+    rest = after
+
+  ok(board)
+
 func positionCommand*(board: Board): string =
   ## Formats a UCI `position` command for a board.
   var safeHistory = true

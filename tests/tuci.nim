@@ -150,6 +150,82 @@ suite "UCI text":
                  "searchmoves e2e4 0000"]:
       check parseGo(board, args).isErr
 
+  test "parse position":
+    let start = parsePosition("startpos")
+    check start.isOk
+    check start.get.fen == startingFen
+    check start.get.moveStack.len == 0
+
+    let moves = parsePosition("startpos moves e2e4 e7e5 g1f3").get
+    check moves.fen ==
+      "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+    check moves.moveStack.len == 3
+    check moves.moveStack[0] == uciMove("e2e4")
+    check moves.moveStack[2] == uciMove("g1f3")
+    check moves.zobrist == computeZobrist(moves)
+
+    # Six, five and four FEN fields.
+    const castlingFen = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    check parsePosition("fen " & castlingFen).get.fen == castlingFen
+    let castlingMoves = parsePosition(
+      "fen " & castlingFen & " moves e1g1 e8c8").get
+    check castlingMoves.moveStack.len == 2
+
+    check parsePosition("fen 8/8/8/8/8/8/8/K6k w - - 7").get.fen ==
+      "8/8/8/8/8/8/8/K6k w - - 7 1"
+    check parsePosition("fen 8/8/8/8/8/8/8/K6k w - -").get.fen ==
+      "8/8/8/8/8/8/8/K6k w - - 0 1"
+
+    # En passant and promotion.
+    let ep = parsePosition(
+      "fen rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3 " &
+      "moves e5d6").get
+    check ep.pieceAt(Square.D6) == Piece.fromSymbol("P")
+    check ep.epSquare.isNone
+
+    let promo = parsePosition(
+      "fen 7k/4P3/8/8/8/8/8/4K3 w - - 0 1 moves e7e8q").get
+    check promo.pieceAt(Square.E8) == Piece.fromSymbol("Q")
+
+    # Chess960 and king-takes-rook castling.
+    let chess960 = parsePosition("startpos moves e2e4", chess960 = true).get
+    check chess960.chess960
+    check chess960.moveStack[0] == uciMove("e2e4")
+
+    const c960Fen = "3r1k1r/4pp2/8/8/8/8/8/4RKR1 w Gd - 1 1"
+    let c960 = parsePosition("fen " & c960Fen & " moves f1g1",
+                             chess960 = true).get
+    check c960.chess960
+    check c960.moveStack[0] == uciMove("f1g1")
+
+    # Round trip through positionCommand.
+    var board = initBoard()
+    for uci in ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6"]:
+      check board.pushUci(uci).isOk
+    let command = positionCommand(board)
+    let (_, commandArgs) = nextToken(command)
+    let reparsed = parsePosition(commandArgs).get
+    check reparsed.fen == board.fen
+    check reparsed.moveStack == board.moveStack
+    check reparsed.zobrist == board.zobrist
+
+    var c960Board = Board.fromFen(c960Fen, chess960 = true).get
+    check c960Board.pushUci("f1g1").isOk
+    let c960Command = positionCommand(c960Board)
+    let (_, c960Args) = nextToken(c960Command)
+    let c960Reparsed = parsePosition(c960Args, chess960 = true).get
+    check c960Reparsed.fen == c960Board.fen
+    check c960Reparsed.moveStack == c960Board.moveStack
+
+    # Errors.
+    for args in ["", "foo", "fen", "fen 8/8/8/8/8/8/8/8",
+                 "fen a b c d e f g", "startpos foo",
+                 "startpos moves e2e5", "moves e2e4",
+                 "startpos moves 0000",
+                 "fen 8/8/8/8/8/8/8/K6k w - - 0 1 moves 0000",
+                 "startpos moves e2e4 moves"]:
+      check parsePosition(args).isErr
+
   test "setoption command":
     check setOptionCommand("Hash", configValue(32)) ==
       "setoption name Hash value 32"
