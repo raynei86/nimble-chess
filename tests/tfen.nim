@@ -61,6 +61,10 @@ suite "FEN":
     check reparsed.pieceAt(Square.E4) == Piece.fromSymbol("Q")
     check (reparsed.promoted and bbSquares[Square.E4]) != bbEmpty
 
+  test "oversized counters":
+    check Board.fromFen("4k3/8/8/8/8/8/8/4K3 w - - 99999999999999999999 1").isErr
+    check Board.fromFen("4k3/8/8/8/8/8/8/4K3 w - - 0 99999999999999999999").isErr
+
 suite "UCI":
   test "format moves":
     let board = initBoard()

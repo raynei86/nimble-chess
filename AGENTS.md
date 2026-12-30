@@ -55,6 +55,7 @@ Core library (`src/nimblechess/`):
 | `board.nim`     | `Board`: rules, movegen, history, FEN/EPD/SAN/UCI/pack, game end |
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
 | `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
+| `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
 
 `src/nimblechess.nim` re-exports the core modules only. Polyglot, PGN, and
 the engine protocol layer are imported separately (`nimblechess/polyglot`,

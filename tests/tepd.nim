@@ -172,3 +172,7 @@ suite "EPD":
     check negative.isOk
     check negative.get["wdl_table"].integer == -2
     check negative.get["dtz"].integer == -2
+
+  test "oversized integer operand":
+    check Board.fromEpd(
+      "4k3/8/8/8/8/8/8/4K3 w - - ce 99999999999999999999;").isErr

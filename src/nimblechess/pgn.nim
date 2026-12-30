@@ -4,6 +4,7 @@ import std/[algorithm, math, options, parseutils, sets, strutils, tables]
 import regex
 import ./board
 import ./engine/score
+import ./private/parsing
 
 export board, options, score, sets, tables
 
@@ -393,7 +394,10 @@ func parseTimeControl*(pgn: string): Result[TimeControl, string] =
       let movesText = text[0 ..< slash]
       if not isValidMovesText(movesText):
         return err("invalid time control: " & pgn)
-      moves = some(parseInt(movesText))
+      var number = 0
+      if not parseWholeInt(movesText, number):
+        return err("invalid time control: " & pgn)
+      moves = some(number)
       timeText = text[slash + 1 .. ^1]
 
     var bonusText = ""
@@ -401,9 +405,9 @@ func parseTimeControl*(pgn: string): Result[TimeControl, string] =
     if plus >= 0:
       bonusText = timeText[plus + 1 .. ^1]
       timeText = timeText[0 ..< plus]
-    if not allDigits(timeText):
+    var time = 0
+    if not allDigits(timeText) or not parseWholeInt(timeText, time):
       return err("invalid time control: " & pgn)
-    let time = parseInt(timeText)
 
     var increment = 0.0
     var delay = 0.0
@@ -494,12 +498,16 @@ func parseEvalAnnotation(value: string, turn: Option[Color]):
     for c in depthText:
       if c notin {'0'..'9'}:
         return (false, none(Score), none(int))
-    depth = some(parseInt(depthText))
+    var number = 0
+    if not parseWholeInt(depthText, number):
+      return (false, none(Score), none(int))
+    depth = some(number)
     text = text[0 ..< comma]
 
   if text.startsWith("#"):
-    var mate: int
-    if parseInt(text, mate, 1) != text.len - 1:
+    var mate = 0
+    # The lowest integer can not be negated to change the point of view.
+    if not parseWholeInt(text[1 .. ^1], mate) or mate == low(int):
       return (false, none(Score), none(int))
     if mate == 0:
       if turn.isNone:
@@ -511,7 +519,11 @@ func parseEvalAnnotation(value: string, turn: Option[Color]):
     var cp: float
     if parseFloat(text, cp) != text.len:
       return (false, none(Score), none(int))
-    return (true, some(Cp(int(round(cp * 100)))), depth)
+    let centipawns = round(cp * 100)
+    # Also false for NaN.
+    if not (abs(centipawns) <= float(high(int32))):
+      return (false, none(Score), none(int))
+    return (true, some(Cp(int(centipawns))), depth)
 
 func parseClockAnnotation(value: string): Option[float] =
   let parts = value.strip().split(':')
@@ -519,8 +531,8 @@ func parseClockAnnotation(value: string): Option[float] =
     return none(float)
   var hours, minutes: int
   var seconds: float
-  if parseInt(parts[0], hours) != parts[0].len or
-      parseInt(parts[1], minutes) != parts[1].len or
+  if not parseWholeInt(parts[0], hours) or
+      not parseWholeInt(parts[1], minutes) or
       parseFloat(parts[2], seconds) != parts[2].len:
     return none(float)
   some(float(hours) * 3600.0 + float(minutes) * 60.0 + seconds)
@@ -954,9 +966,11 @@ proc parseMovetext(game: var PgnGame, movetext: string, startBoard: Board) =
     of mkRest:
       discard
     of mkNag, mkAnnotation:
-      let nag =
-        if kind.get == mkNag: parseInt(token[1 .. ^1])
-        else: annotationNag(token)
+      var nag = NagNull
+      if kind.get == mkAnnotation:
+        nag = annotationNag(token)
+      elif not parseWholeInt(token[1 .. ^1], nag):
+        game.errors.add("invalid nag: " & token)
       if nag != NagNull:
         if not inVariation and stack.len > 0:
           pendingNags.add(nag)

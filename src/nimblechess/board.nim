@@ -7,6 +7,7 @@ import ./move
 import ./status
 import ./outcome
 import ./zobrist
+import ./private/parsing
 export baseboard, move, status, outcome
 
 const startingFen* = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
@@ -2112,7 +2113,7 @@ func setFen*(board: var Board, fen: string): Result[void, string] =
   # Half-move clock.
   var halfmoveClock = 0
   if i < parts.len:
-    if parseInt(parts[i], halfmoveClock) != parts[i].len:
+    if not parseWholeInt(parts[i], halfmoveClock):
       return err("invalid half-move clock in fen: " & fen)
     if halfmoveClock < 0:
       return err("half-move clock cannot be negative: " & fen)
@@ -2121,7 +2122,7 @@ func setFen*(board: var Board, fen: string): Result[void, string] =
   # Fullmove number. 0 is allowed for compatibility, but replaced with 1.
   var fullmoveNumber = 1
   if i < parts.len:
-    if parseInt(parts[i], fullmoveNumber) != parts[i].len:
+    if not parseWholeInt(parts[i], fullmoveNumber):
       return err("invalid fullmove number in fen: " & fen)
     if fullmoveNumber < 0:
       return err("fullmove number cannot be negative: " & fen)
@@ -2364,7 +2365,7 @@ func parseEpdOperations(operationsPart: string,
                                         decimal: value)
         else:
           var value: int
-          if parseInt(operand, value) != operand.len:
+          if not parseWholeInt(operand, value):
             return err("invalid numeric operand for epd operation " &
               opcode & ": " & operand)
           operations[opcode] = EpdValue(kind: EpdValueKind.Integer,

@@ -407,3 +407,32 @@ suite "PGN":
     mutated.setEval(node, some(PovScore(relative: MateGiven, turn: Color.Black)))
     check node.comments == @["[%eval #0]"]
     check mutated.eval(node).get.relative == Mate(0)
+
+  test "oversized nag":
+    let game = readGame("1. e4 $99999999999999999999 e5 *").get
+    check game.errors == @["invalid nag: $99999999999999999999"]
+    check game[0].nags.len == 0
+    check toSeq(game.mainlineMoves).mapIt(it.uci) == @["e2e4", "e7e5"]
+
+  test "out of range annotations":
+    var game = initGame()
+    for annotation in ["0.30,99999999999999999999", "#99999999999999999999",
+                       "#-9223372036854775808", "1e30", "-1e30", "inf",
+                       "nan"]:
+      game.root.comments = @["[%eval " & annotation & "]"]
+      check game.eval(game.root).isNone
+      check game.evalDepth(game.root).isNone
+
+    for annotation in ["99999999999999999999:00:00",
+                       "0:99999999999999999999:00"]:
+      game.root.comments = @["[%clk " & annotation & "]"]
+      check game.clock(game.root).isNone
+
+  test "oversized time control":
+    check parseTimeControl("99999999999999999999").isErr
+    check parseTimeControl("99999999999999999999/60").isErr
+
+  test "oversized fen counters":
+    let game = readGame(
+      "[FEN \"4k3/8/8/8/8/8/8/4K3 w - - 99999999999999999999 1\"]\n\n*").get
+    check game.errors.len == 1
