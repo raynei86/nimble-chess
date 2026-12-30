@@ -26,12 +26,11 @@ func isNull*(move: Move): bool =
 func uci*(move: Move): string =
   ## Gets the UCI string of a move.
   if move.drop.isSome:
-    pieceSymbol(move.drop.get).toUpperAscii() & "@" & squareName(move.toSquare)
+    move.drop.get.symbol.toUpperAscii() & "@" & move.toSquare.name
   elif move.promotion.isSome:
-    squareName(move.fromSquare) & squareName(move.toSquare) &
-      pieceSymbol(move.promotion.get)
+    move.fromSquare.name & move.toSquare.name & move.promotion.get.symbol
   elif not move.isNull:
-    squareName(move.fromSquare) & squareName(move.toSquare)
+    move.fromSquare.name & move.toSquare.name
   else:
     "0000"
 
@@ -62,7 +61,7 @@ func fromPacked*(_: typedesc[Move], packed: uint16): Move =
       if pieceType in 1'u16..6'u16:
         some(PieceType(int(pieceType)))
       else:
-        none(PieceType)
+        none[PieceType]()
     Move(fromSquare: fromSquare, toSquare: toSquare, promotion: promotion)
   elif pieceType in 1'u16..6'u16:
     Move(fromSquare: toSquare, toSquare: toSquare,
@@ -72,38 +71,39 @@ func fromPacked*(_: typedesc[Move], packed: uint16): Move =
 
 func fromUci*(_: typedesc[Move], uci: string): Option[Move] =
   ## Parses a UCI move string.
+  ##
+  ## Returns none if the string is malformed or if both squares are the same.
+  ## The null move is `0000`, but `a1a1` is accepted as well.
   if uci == "0000":
     return some(Move.null)
 
   if uci.len == 4 and uci[1] == '@':
-    let piece = Piece.fromSymbol($uci[0])
-    let target = parseSquare(uci[2..3])
-    if piece.isSome and target.isSome:
-      let square = target.get
-      return some(Move(fromSquare: square, toSquare: square,
-                       drop: some(piece.get.pieceType)))
-    return none(Move)
+    let pieceType = PieceType.fromSymbol(uci[0])
+    let square = Square.fromName(uci[2..3])
+    if pieceType.isNone or square.isNone:
+      return none[Move]()
+    return some(Move(fromSquare: square.get, toSquare: square.get,
+                     drop: pieceType))
 
   if uci.len in 4..5:
-    let fromSquare = parseSquare(uci[0..1])
-    let toSquare = parseSquare(uci[2..3])
+    let fromSquare = Square.fromName(uci[0..1])
+    let toSquare = Square.fromName(uci[2..3])
     if fromSquare.isNone or toSquare.isNone:
-      return none(Move)
+      return none[Move]()
 
-    var promotion = none(PieceType)
+    var promotion = none[PieceType]()
     if uci.len == 5:
-      let piece = Piece.fromSymbol($uci[4])
-      if piece.isNone:
-        return none(Move)
-      promotion = some(piece.get.pieceType)
+      promotion = PieceType.fromSymbol(uci[4])
+      if promotion.isNone:
+        return none[Move]()
 
     if fromSquare.get == toSquare.get and fromSquare.get != Square.A1:
-      return none(Move)
+      return none[Move]()
 
     return some(Move(fromSquare: fromSquare.get, toSquare: toSquare.get,
                      promotion: promotion))
 
-  none(Move)
+  none[Move]()
 
 func hash*(move: Move): Hash =
   result = hash(ord(move.fromSquare))

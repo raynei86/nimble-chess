@@ -1,5 +1,5 @@
-import std/[options, unittest]
-import nimblechess
+import nimblechess/[outcome, piece]
+import ./minitest
 
 suite "Outcome":
   test "result":
@@ -15,7 +15,7 @@ suite "Outcome":
 
     check Outcome(
       termination: Termination.Stalemate,
-      winner: none(Color),
+      winner: none[Color](),
     ).result == "1/2-1/2"
 
   test "termination names":

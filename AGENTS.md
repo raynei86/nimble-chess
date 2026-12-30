@@ -35,7 +35,8 @@ this file still describes the Nim 2 version until a module is rewritten.
 - `echo` ignores a custom `$` for an enum. Use `square.name` instead.
 - Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
   fast if the C compiler recognizes them.
-- Rewritten so far: `piece.nim`, `bitboard.nim`.
+- Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
+  `outcome.nim`.
 
 API changes from the Nim 2 version:
 

@@ -1,5 +1,6 @@
-import std/[options, sets, unittest]
-import nimblechess
+import std/sets
+import nimblechess/move
+import ./minitest
 
 suite "Move":
   test "equality":
@@ -25,10 +26,35 @@ suite "Move":
     check Move.fromUci("B@f4").get.uci == "B@f4"
     check Move.fromUci("0000").get.uci == "0000"
 
-    check Move.fromUci("a1a1").get.isNull
+    let promotion = Move.fromUci("e7e8q").get
+    check promotion.fromSquare == Square.E7
+    check promotion.toSquare == Square.E8
+    check promotion.promotion == some(PieceType.Queen)
+    check promotion.drop.isNone
+
+    let drop = Move.fromUci("P@e4").get
+    check drop.toSquare == Square.E4
+    check drop.promotion.isNone
+    check drop.drop == some(PieceType.Pawn)
+
+  test "uci ignores the case of pieces":
+    check Move.fromUci("e7e8Q").get.uci == "e7e8q"
+    check Move.fromUci("q@e4").get.uci == "Q@e4"
+
+  test "uci round trip":
+    for fromSquare in Square:
+      for toSquare in Square:
+        let uci = fromSquare.name & toSquare.name
+        let move = Move.fromUci(uci)
+        if fromSquare != toSquare:
+          check move.get == Move(fromSquare: fromSquare, toSquare: toSquare)
+          check move.get.uci == uci
+        elif fromSquare != Square.A1:
+          check move.isNone
 
   test "invalid uci":
-    for uci in ["", "N", "z1g3", "Q@g9", "e2e2", "e2e"]:
+    for uci in ["", "N", "z1g3", "Q@g9", "e2e2", "e2e", "e2e4qq", "e7e8x",
+                "x@e4", "00000", "e2-e4"]:
       check Move.fromUci(uci).isNone
 
   test "pack":
@@ -44,13 +70,14 @@ suite "Move":
       let move = Move.fromUci(uci).get
       check Move.fromPacked(pack(move)) == move
 
-    for packed in 0'u16..0xFFFF'u16:
-      let move = Move.fromPacked(packed)
+    for packed in 0..0xFFFF:
+      let move = Move.fromPacked(uint16(packed))
       check Move.fromPacked(pack(move)) == move
 
   test "null move":
     check Move.null.isNull
     check Move.fromUci("0000").get.isNull
+    check Move.fromUci("a1a1").get.isNull
     check not Move.fromUci("e2e4").get.isNull
     check $Move.null == "0000"
 
