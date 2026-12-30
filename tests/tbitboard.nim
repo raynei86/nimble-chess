@@ -1,28 +1,31 @@
-import std/[options, random, unittest]
-import nimblechess
+import std/random
+import nimblechess/[bitboard, piece]
+import ./minitest
 
 func refSliding(square: Square, occupied: Bitboard,
                 deltas: openArray[int]): Bitboard =
   ## Walks each ray until it leaves the board or hits an occupied square.
+  result = bbEmpty
   for delta in deltas:
     var current = square.ord
     while true:
       current += delta
       if current < 0 or current >= 64 or
-          squareDistance(Square(current), Square(current - delta)) > 2:
+          distance(Square(current), Square(current - delta)) > 2:
         break
       result = result or bbSquares[Square(current)]
       if (occupied and bbSquares[Square(current)]) != 0:
         break
 
 func refRay(a, b: Square): Bitboard =
+  result = bbEmpty
   if a == b:
     return bbEmpty
 
-  let fileA = int(squareFile(a))
-  let fileB = int(squareFile(b))
-  let rankA = int(squareRank(a))
-  let rankB = int(squareRank(b))
+  let fileA = a.file.ord
+  let fileB = b.file.ord
+  let rankA = a.rank.ord
+  let rankB = b.rank.ord
   let fileDelta = fileB - fileA
   let rankDelta = rankB - rankA
 
@@ -53,13 +56,14 @@ func refRay(a, b: Square): Bitboard =
     rank -= rankStep
 
 func refBetween(a, b: Square): Bitboard =
+  result = bbEmpty
   if a == b:
     return bbEmpty
 
-  let fileA = int(squareFile(a))
-  let fileB = int(squareFile(b))
-  let rankA = int(squareRank(a))
-  let rankB = int(squareRank(b))
+  let fileA = a.file.ord
+  let fileB = b.file.ord
+  let rankA = a.rank.ord
+  let rankB = b.rank.ord
   let fileDelta = fileB - fileA
   let rankDelta = rankB - rankA
 
@@ -82,95 +86,142 @@ func refBetween(a, b: Square): Bitboard =
     file += fileStep
     rank += rankStep
 
+func refSquares(bb: Bitboard): seq[Square] =
+  ## Collects the set squares from lowest to highest by testing each one.
+  result = @[]
+  for square in Square:
+    if (bb and bbSquares[square]) != 0:
+      result.add(square)
+
+func reversed(squares: seq[Square]): seq[Square] =
+  result = @[]
+  for i in countdown(squares.len - 1, 0):
+    result.add(squares[i])
+
+proc sampleBitboards(count: int): seq[Bitboard] =
+  ## Gets a few special bitboards followed by random ones.
+  result = @[bbEmpty, bbAll, bbCorners, bbCenter]
+  for _ in 0 ..< count:
+    result.add((uint64(rand(0xFFFF_FFFF)) shl 32) or uint64(rand(0xFFFF_FFFF)))
+
 suite "Square":
-  test "square, file and rank":
+  test "file and rank":
+    check Square.A1.file == FileIndex.FileA
+    check Square.A1.rank == RankIndex.Rank1
+    check Square.E4.file == FileIndex.FileE
+    check Square.E4.rank == RankIndex.Rank4
+    check Square.H8.file == FileIndex.FileH
+    check Square.H8.rank == RankIndex.Rank8
+    check square(FileIndex.FileE, RankIndex.Rank4) == Square.E4
+
     for square in Square:
-      check square(squareFile(square), squareRank(square)) == square
-      check parseSquare(squareName(square)) == some(square)
+      check square(square.file, square.rank) == square
+      check (bbFiles[square.file] and bbRanks[square.rank]) ==
+        bbSquares[square]
 
-  test "parse square":
-    check parseSquare("a1") == some(Square.A1)
-    check parseSquare("h8") == some(Square.H8)
-    check parseSquare("A1").isNone
-    check parseSquare("a0").isNone
-    check parseSquare("a9").isNone
-    check parseSquare("").isNone
+  test "square names":
+    check Square.A1.name == "a1"
+    check Square.E4.name == "e4"
+    check Square.H8.name == "h8"
+    check Square.fromName("a1") == some(Square.A1)
+    check Square.fromName("e4") == some(Square.E4)
+    check Square.fromName("").isNone
+    check Square.fromName("e").isNone
+    check Square.fromName("e44").isNone
+    check Square.fromName("E4").isNone
 
-  test "parse file":
-    for file in low(FileIndex)..high(FileIndex):
-      check parseFile(fileName(file)) == some(file)
-    check parseFile("A").isNone
-    check parseFile("i").isNone
+    var valid = 0
+    for first in 0..255:
+      for second in 0..255:
+        let name = $chr(first) & $chr(second)
+        let square = Square.fromName(name)
+        if square.isSome:
+          inc valid
+          check square.get.name == name
+    check valid == 64
 
-  test "parse rank":
-    for rank in low(RankIndex)..high(RankIndex):
-      check parseRank(rankName(rank)) == some(rank)
-    check parseRank("0").isNone
-    check parseRank("9").isNone
+  test "file names":
+    check FileIndex.FileA.name == 'a'
+    check FileIndex.FileH.name == 'h'
+    for code in 0..255:
+      let file = FileIndex.fromName(chr(code))
+      check file.isSome == (chr(code) in "abcdefgh")
+      if file.isSome:
+        check file.get.name == chr(code)
+
+  test "rank names":
+    check RankIndex.Rank1.name == '1'
+    check RankIndex.Rank8.name == '8'
+    for code in 0..255:
+      let rank = RankIndex.fromName(chr(code))
+      check rank.isSome == (chr(code) in "12345678")
+      if rank.isSome:
+        check rank.get.name == chr(code)
 
   test "distances":
-    check squareDistance(Square.A1, Square.A1) == 0
-    check squareDistance(Square.A1, Square.H8) == 7
-    check squareDistance(Square.E1, Square.E8) == 7
-    check squareDistance(Square.A4, Square.H4) == 7
-    check squareDistance(Square.D4, Square.E5) == 1
+    check distance(Square.A1, Square.A1) == 0
+    check distance(Square.A1, Square.H8) == 7
+    check distance(Square.E1, Square.E8) == 7
+    check distance(Square.A4, Square.H4) == 7
+    check distance(Square.D4, Square.E5) == 1
 
-    check squareManhattanDistance(Square.A1, Square.A1) == 0
-    check squareManhattanDistance(Square.A1, Square.H8) == 14
-    check squareManhattanDistance(Square.E1, Square.E8) == 7
-    check squareManhattanDistance(Square.A4, Square.H4) == 7
-    check squareManhattanDistance(Square.D4, Square.E5) == 2
+    check manhattanDistance(Square.A1, Square.A1) == 0
+    check manhattanDistance(Square.A1, Square.H8) == 14
+    check manhattanDistance(Square.E1, Square.E8) == 7
+    check manhattanDistance(Square.A4, Square.H4) == 7
+    check manhattanDistance(Square.D4, Square.E5) == 2
 
-    check squareKnightDistance(Square.A1, Square.A1) == 0
-    check squareKnightDistance(Square.A1, Square.H8) == 6
-    check squareKnightDistance(Square.G1, Square.F3) == 1
-    check squareKnightDistance(Square.E1, Square.E8) == 5
-    check squareKnightDistance(Square.A4, Square.H4) == 5
-    check squareKnightDistance(Square.A1, Square.B1) == 3
-    check squareKnightDistance(Square.A1, Square.C3) == 4
-    check squareKnightDistance(Square.A1, Square.B2) == 4
-    check squareKnightDistance(Square.C1, Square.B2) == 2
+    check knightDistance(Square.A1, Square.A1) == 0
+    check knightDistance(Square.A1, Square.H8) == 6
+    check knightDistance(Square.G1, Square.F3) == 1
+    check knightDistance(Square.E1, Square.E8) == 5
+    check knightDistance(Square.A4, Square.H4) == 5
+    check knightDistance(Square.A1, Square.B1) == 3
+    check knightDistance(Square.A1, Square.C3) == 4
+    check knightDistance(Square.A1, Square.B2) == 4
+    check knightDistance(Square.C1, Square.B2) == 2
 
   test "flip":
-    check squareFlipVertical(Square.B1) == Square.B8
-    check squareFlipHorizontal(Square.B1) == Square.G1
-    check squareFlipDiagonal(Square.B1) == Square.A2
-    check squareFlipAntiDiagonal(Square.B1) == Square.H7
+    check flipVertical(Square.B1) == Square.B8
+    check flipHorizontal(Square.B1) == Square.G1
+    check flipDiagonal(Square.B1) == Square.A2
+    check flipAntiDiagonal(Square.B1) == Square.H7
 
     for square in Square:
-      check squareFlipVertical(squareFlipVertical(square)) == square
-      check squareFlipHorizontal(squareFlipHorizontal(square)) == square
-      check squareFlipDiagonal(squareFlipDiagonal(square)) == square
-      check squareFlipAntiDiagonal(squareFlipAntiDiagonal(square)) == square
-      check bbSquares[squareFlipVertical(square)] ==
+      check flipVertical(flipVertical(square)) == square
+      check flipHorizontal(flipHorizontal(square)) == square
+      check flipDiagonal(flipDiagonal(square)) == square
+      check flipAntiDiagonal(flipAntiDiagonal(square)) == square
+      check bbSquares[flipVertical(square)] ==
         flipVertical(bbSquares[square])
-      check bbSquares[squareFlipHorizontal(square)] ==
+      check bbSquares[flipHorizontal(square)] ==
         flipHorizontal(bbSquares[square])
-      check bbSquares[squareFlipDiagonal(square)] ==
+      check bbSquares[flipDiagonal(square)] ==
         flipDiagonal(bbSquares[square])
-      check bbSquares[squareFlipAntiDiagonal(square)] ==
+      check bbSquares[flipAntiDiagonal(square)] ==
         flipAntiDiagonal(bbSquares[square])
 
   test "rotate":
-    check squareRotate90(Square.A1) == Square.A8
-    check squareRotate90(Square.A3) == Square.C8
-    check squareRotate180(Square.A1) == Square.H8
-    check squareRotate180(Square.A3) == Square.H6
-    check squareRotate270(Square.A1) == Square.H1
-    check squareRotate270(Square.A3) == Square.F1
+    check rotate90(Square.A1) == Square.A8
+    check rotate90(Square.A3) == Square.C8
+    check rotate180(Square.A1) == Square.H8
+    check rotate180(Square.A3) == Square.H6
+    check rotate270(Square.A1) == Square.H1
+    check rotate270(Square.A3) == Square.F1
 
     for square in Square:
-      check squareRotate90(squareRotate90(square)) == squareRotate180(square)
-      check squareRotate90(squareRotate270(square)) == square
-      check squareRotate180(squareRotate180(square)) == square
-      check bbSquares[squareRotate90(square)] == rotate90(bbSquares[square])
-      check bbSquares[squareRotate180(square)] == rotate180(bbSquares[square])
-      check bbSquares[squareRotate270(square)] == rotate270(bbSquares[square])
+      check rotate90(rotate90(square)) == rotate180(square)
+      check rotate90(rotate270(square)) == square
+      check rotate180(rotate180(square)) == square
+      check bbSquares[rotate90(square)] == rotate90(bbSquares[square])
+      check bbSquares[rotate180(square)] == rotate180(bbSquares[square])
+      check bbSquares[rotate270(square)] == rotate270(bbSquares[square])
 
-  test "mirror":
+  test "mirrored squares":
+    check squaresMirrored[Square.A1] == Square.A8
+    check squaresMirrored[Square.H8] == Square.H1
     for square in Square:
-      check squareMirror(square) == squareFlipVertical(square)
-      check squaresMirrored[square] == squareFlipVertical(square)
+      check squaresMirrored[square] == flipVertical(square)
 
 suite "Bitboard":
   test "shifts":
@@ -217,26 +268,32 @@ suite "Bitboard":
     check msb(bbSquares[Square.G7] or bbSquares[Square.G8]) == some(Square.G8)
 
   test "scan":
-    let bb = bbSquares[Square.G7] or bbSquares[Square.G8]
+    randomize(7)
+    var bitboards = sampleBitboards(200)
+    for square in Square:
+      bitboards.add(bbSquares[square])
 
-    var forward: seq[Square]
-    for square in scanForward(bb):
-      forward.add(square)
-    check forward == @[Square.G7, Square.G8]
+    for bb in bitboards:
+      let expected = refSquares(bb)
+      check popcount(bb) == expected.len
 
-    var reversed: seq[Square]
-    for square in scanReversed(bb):
-      reversed.add(square)
-    check reversed == @[Square.G8, Square.G7]
+      var forward: seq[Square] = @[]
+      for square in scanForward(bb):
+        forward.add(square)
+      check forward == expected
+
+      var backward: seq[Square] = @[]
+      for square in scanReversed(bb):
+        backward.add(square)
+      check backward == reversed(expected)
+
+      if expected.len > 0:
+        check lsb(bb) == some(expected[0])
+        check msb(bb) == some(expected[expected.len - 1])
 
   test "attacks":
     randomize(42)
-    var occupancies = @[bbEmpty, bbAll, bbCorners, bbCenter]
-    for _ in 0..99:
-      occupancies.add((uint64(rand(0xFFFF_FFFF)) shl 32) or
-        uint64(rand(0xFFFF_FFFF)))
-
-    for occupied in occupancies:
+    for occupied in sampleBitboards(100):
       for square in Square:
         check diagonalAttacks(square, occupied) ==
           refSliding(square, occupied, [-9, -7, 7, 9])

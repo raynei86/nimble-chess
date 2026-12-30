@@ -3,8 +3,9 @@
 ## A bitboard is a 64-bit integer where every bit stands for a square. Bit 0
 ## is `a1`, bit 7 is `h1`, bit 8 is `a2` and bit 63 is `h8`.
 
-import std/[bitops, options]
+import std/options
 import ./piece
+import ./private/bits
 export options
 
 type
@@ -19,11 +20,13 @@ type
     A7, B7, C7, D7, E7, F7, G7, H7
     A8, B8, C8, D8, E8, F8, G8, H8
 
-  FileIndex* = range[0..7]
-    ## A file, where 0 is the a-file.
+  FileIndex* {.pure.} = enum
+    ## A file on the board, from the a-file (0) to the h-file (7).
+    FileA, FileB, FileC, FileD, FileE, FileF, FileG, FileH
 
-  RankIndex* = range[0..7]
-    ## A rank, where 0 is the first rank.
+  RankIndex* {.pure.} = enum
+    ## A rank on the board, from the first rank (0) to the eighth rank (7).
+    Rank1, Rank2, Rank3, Rank4, Rank5, Rank6, Rank7, Rank8
 
   Bitboard* = uint64
     ## A set of squares, stored as a 64-bit integer.
@@ -139,69 +142,81 @@ const
   bbCorners* = bbA1 or bbH1 or bbA8 or bbH8
   bbCenter* = bbD4 or bbE4 or bbD5 or bbE5
 
-func squareFile*(square: Square): FileIndex =
+  fileNames: array[FileIndex, char] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+  rankNames: array[RankIndex, char] = ['1', '2', '3', '4', '5', '6', '7', '8']
+
+func file*(square: Square): FileIndex =
   ## Gets the file of a square.
   FileIndex(square.ord and 7)
 
-func squareRank*(square: Square): RankIndex =
+func rank*(square: Square): RankIndex =
   ## Gets the rank of a square.
   RankIndex(square.ord shr 3)
 
 func square*(file: FileIndex, rank: RankIndex): Square =
   ## Gets the square at a file and rank.
-  Square(int(rank) * 8 + int(file))
+  Square(rank.ord * 8 + file.ord)
 
-func fileName*(file: FileIndex): string =
+func name*(file: FileIndex): char =
   ## Gets the name of a file, such as `a`.
-  $chr(ord('a') + int(file))
+  fileNames[file]
 
-func rankName*(rank: RankIndex): string =
+func name*(rank: RankIndex): char =
   ## Gets the name of a rank, such as `1`.
-  $chr(ord('1') + int(rank))
+  rankNames[rank]
 
-func squareName*(square: Square): string =
+func name*(square: Square): string =
   ## Gets the name of a square, such as `a3`.
-  fileName(squareFile(square)) & rankName(squareRank(square))
+  $square.file.name & $square.rank.name
 
-func parseFile*(name: string): Option[FileIndex] =
-  ## Parses a file name, such as `a`.
-  if name.len == 1:
-    let file = ord(name[0]) - ord('a')
-    if file in 0..7:
-      return some(FileIndex(file))
-  none(FileIndex)
+func fromName*(_: typedesc[FileIndex], name: char): Option[FileIndex] =
+  ## Gets the file with a name such as `a`.
+  ##
+  ## Returns none if the name is not one of `abcdefgh`.
+  if name in {'a'..'h'}:
+    some(FileIndex(ord(name) - ord('a')))
+  else:
+    none[FileIndex]()
 
-func parseRank*(name: string): Option[RankIndex] =
-  ## Parses a rank name, such as `1`.
-  if name.len == 1:
-    let rank = ord(name[0]) - ord('1')
-    if rank in 0..7:
-      return some(RankIndex(rank))
-  none(RankIndex)
+func fromName*(_: typedesc[RankIndex], name: char): Option[RankIndex] =
+  ## Gets the rank with a name such as `1`.
+  ##
+  ## Returns none if the name is not one of `12345678`.
+  if name in {'1'..'8'}:
+    some(RankIndex(ord(name) - ord('1')))
+  else:
+    none[RankIndex]()
 
-func parseSquare*(name: string): Option[Square] =
-  ## Parses a square name, such as `a3`.
+func fromName*(_: typedesc[Square], name: string): Option[Square] =
+  ## Gets the square with a name such as `a3`.
+  ##
+  ## Returns none if the name is not a lowercase file followed by a rank.
   if name.len == 2:
-    let file = ord(name[0]) - ord('a')
-    let rank = ord(name[1]) - ord('1')
-    if file in 0..7 and rank in 0..7:
-      return some(square(FileIndex(file), RankIndex(rank)))
-  none(Square)
+    let file = FileIndex.fromName(name[0])
+    let rank = RankIndex.fromName(name[1])
+    if file.isSome and rank.isSome:
+      return some(square(file.get, rank.get))
 
-func squareDistance*(a, b: Square): int =
+  none[Square]()
+
+func fileDistance(a, b: Square): int =
+  abs(a.file.ord - b.file.ord)
+
+func rankDistance(a, b: Square): int =
+  abs(a.rank.ord - b.rank.ord)
+
+func distance*(a, b: Square): int =
   ## Gets the number of king steps between two squares.
-  max(abs(int(squareFile(a)) - int(squareFile(b))),
-      abs(int(squareRank(a)) - int(squareRank(b))))
+  max(fileDistance(a, b), rankDistance(a, b))
 
-func squareManhattanDistance*(a, b: Square): int =
+func manhattanDistance*(a, b: Square): int =
   ## Gets the number of orthogonal king steps between two squares.
-  abs(int(squareFile(a)) - int(squareFile(b))) +
-    abs(int(squareRank(a)) - int(squareRank(b)))
+  fileDistance(a, b) + rankDistance(a, b)
 
-func squareKnightDistance*(a, b: Square): int =
+func knightDistance*(a, b: Square): int =
   ## Gets the number of knight moves between two squares.
-  let dx = abs(int(squareFile(a)) - int(squareFile(b)))
-  let dy = abs(int(squareRank(a)) - int(squareRank(b)))
+  let dx = fileDistance(a, b)
+  let dy = rankDistance(a, b)
 
   if dx + dy == 1:
     return 3
@@ -214,75 +229,72 @@ func squareKnightDistance*(a, b: Square): int =
   let m = max(max((dx + 1) div 2, (dy + 1) div 2), (dx + dy + 2) div 3)
   m + (m + dx + dy) mod 2
 
-func squareFlipVertical*(square: Square): Square =
+func flipVertical*(square: Square): Square =
   ## Flips a square vertically, such as `a1` to `a8`.
   Square(square.ord xor 0x38)
 
-func squareFlipHorizontal*(square: Square): Square =
+func flipHorizontal*(square: Square): Square =
   ## Flips a square horizontally, such as `a1` to `h1`.
   Square(square.ord xor 0x07)
 
-func squareFlipDiagonal*(square: Square): Square =
+func flipDiagonal*(square: Square): Square =
   ## Flips a square along the `a1`-`h8` diagonal, such as `a8` to `h1`.
   Square(((square.ord shr 3) or (square.ord shl 3)) and 0x3F)
 
-func squareFlipAntiDiagonal*(square: Square): Square =
+func flipAntiDiagonal*(square: Square): Square =
   ## Flips a square along the `a8`-`h1` anti-diagonal, such as `a1` to `h8`.
-  Square(squareFlipDiagonal(square).ord xor 0x3F)
+  Square(flipDiagonal(square).ord xor 0x3F)
 
-func squareRotate90*(square: Square): Square =
+func rotate90*(square: Square): Square =
   ## Rotates a square 90 degrees clockwise.
-  Square(squareFlipDiagonal(square).ord xor 0x38)
+  Square(flipDiagonal(square).ord xor 0x38)
 
-func squareRotate180*(square: Square): Square =
+func rotate180*(square: Square): Square =
   ## Rotates a square 180 degrees.
   Square(square.ord xor 0x3F)
 
-func squareRotate270*(square: Square): Square =
+func rotate270*(square: Square): Square =
   ## Rotates a square 270 degrees clockwise.
-  Square(squareFlipDiagonal(square).ord xor 0x07)
+  Square(flipDiagonal(square).ord xor 0x07)
 
-func squareMirror*(square: Square): Square =
-  ## Mirrors a square vertically, such as `a1` to `a8`.
-  squareFlipVertical(square)
-
-## Squares in mirror order, starting from `a8` up to `h1`.
-const squaresMirrored* = block:
-  var mirrored: array[Square, Square]
+func buildMirroredSquares(): array[Square, Square] =
+  result = default(array[Square, Square])
   for square in Square:
-    mirrored[square] = squareMirror(square)
-  mirrored
+    result[square] = flipVertical(square)
+
+const squaresMirrored* = buildMirroredSquares()
+  ## Squares in mirror order, starting from `a8` up to `h1`.
 
 func lsb*(bb: Bitboard): Option[Square] =
   ## Gets the least significant set square.
   if bb == 0:
-    none(Square)
+    none[Square]()
   else:
-    some(Square(fastLog2(bb and (0'u64 - bb))))
+    some(Square(lowestBit(bb)))
 
 func msb*(bb: Bitboard): Option[Square] =
   ## Gets the most significant set square.
   if bb == 0:
-    none(Square)
+    none[Square]()
   else:
-    some(Square(fastLog2(bb)))
+    some(Square(highestBit(bb)))
 
 func popcount*(bb: Bitboard): int =
   ## Counts the set squares.
-  countSetBits(bb)
+  countBits(bb)
 
 iterator scanForward*(bb: Bitboard): Square =
   ## Yields the set squares from lowest to highest.
   var remaining = bb
   while remaining != 0:
-    yield Square(fastLog2(remaining and (0'u64 - remaining)))
+    yield Square(lowestBit(remaining))
     remaining = remaining and (remaining - 1)
 
 iterator scanReversed*(bb: Bitboard): Square =
   ## Yields the set squares from highest to lowest.
   var remaining = bb
   while remaining != 0:
-    let square = Square(fastLog2(remaining))
+    let square = Square(highestBit(remaining))
     yield square
     remaining = remaining xor bbSquares[square]
 
@@ -386,45 +398,40 @@ func slidingAttacks(square: Square, occupied: Bitboard,
                     deltas: openArray[int]): Bitboard =
   ## Walks each ray until it leaves the board or hits an occupied square.
   ## This is the reference implementation used to build the lookup tables.
+  result = bbEmpty
   for delta in deltas:
     var current = square.ord
     while true:
       current += delta
       if current < 0 or current >= 64 or
-          squareDistance(Square(current), Square(current - delta)) > 2:
+          distance(Square(current), Square(current - delta)) > 2:
         break
       result = result or bbSquares[Square(current)]
       if (occupied and bbSquares[Square(current)]) != 0:
         break
 
-func stepAttacks(square: Square, deltas: openArray[int]): Bitboard =
-  slidingAttacks(square, bbAll, deltas)
-
-const
-  bbKnightAttacks* = block:
-    var attacks: array[Square, Bitboard]
-    for square in Square:
-      attacks[square] = stepAttacks(square, [17, 15, 10, 6, -17, -15, -10, -6])
-    attacks
-
-  bbKingAttacks* = block:
-    var attacks: array[Square, Bitboard]
-    for square in Square:
-      attacks[square] = stepAttacks(square, [9, 8, 7, 1, -9, -8, -7, -1])
-    attacks
-
-  bbPawnAttacks* = block:
-    var attacks: array[Color, array[Square, Bitboard]]
-    for square in Square:
-      attacks[Color.Black][square] = stepAttacks(square, [-7, -9])
-      attacks[Color.White][square] = stepAttacks(square, [7, 9])
-    attacks
+func buildStepAttacks(deltas: openArray[int]): array[Square, Bitboard] =
+  result = default(array[Square, Bitboard])
+  for square in Square:
+    result[square] = slidingAttacks(square, bbAll, deltas)
 
 func buildRays(delta: int): array[Square, Bitboard] =
+  result = default(array[Square, Bitboard])
   for square in Square:
     result[square] = slidingAttacks(square, bbEmpty, [delta])
 
+func buildLines(delta: int): array[Square, Bitboard] =
+  result = default(array[Square, Bitboard])
+  for square in Square:
+    result[square] =
+      slidingAttacks(square, bbEmpty, [delta, -delta]) or bbSquares[square]
+
 const
+  bbKnightAttacks* = buildStepAttacks([17, 15, 10, 6, -17, -15, -10, -6])
+  bbKingAttacks* = buildStepAttacks([9, 8, 7, 1, -9, -8, -7, -1])
+  bbPawnAttacks*: array[Color, array[Square, Bitboard]] =
+    [buildStepAttacks([-7, -9]), buildStepAttacks([7, 9])]
+
   raysNorth = buildRays(8)
   raysSouth = buildRays(-8)
   raysEast = buildRays(1)
@@ -434,19 +441,8 @@ const
   raysSouthEast = buildRays(-7)
   raysSouthWest = buildRays(-9)
 
-  bbDiagonals = block:
-    var diagonals: array[Square, Bitboard]
-    for square in Square:
-      diagonals[square] =
-        slidingAttacks(square, bbEmpty, [9, -9]) or bbSquares[square]
-    diagonals
-
-  bbAntiDiagonals = block:
-    var diagonals: array[Square, Bitboard]
-    for square in Square:
-      diagonals[square] =
-        slidingAttacks(square, bbEmpty, [7, -7]) or bbSquares[square]
-    diagonals
+  bbDiagonals = buildLines(9)
+  bbAntiDiagonals = buildLines(7)
 
 func positiveRayAttacks(occupied, rayMask, squareBit: Bitboard): Bitboard =
   let blockers = (occupied and rayMask) or squareBit
@@ -454,7 +450,7 @@ func positiveRayAttacks(occupied, rayMask, squareBit: Bitboard): Bitboard =
 
 func negativeRayAttacks(occupied, rayMask: Bitboard): Bitboard =
   let blockers = occupied and rayMask
-  let highest = 1'u64 shl fastLog2(blockers or 1)
+  let highest = 1'u64 shl highestBit(blockers or 1)
   rayMask and not (highest - 1)
 
 func diagonalAttacks*(square: Square, occupied: Bitboard): Bitboard =
@@ -480,13 +476,13 @@ func ray*(a, b: Square): Bitboard =
   if a == b:
     return bbEmpty
 
-  let fileDelta = int(squareFile(a)) - int(squareFile(b))
-  let rankDelta = int(squareRank(a)) - int(squareRank(b))
+  let fileDelta = a.file.ord - b.file.ord
+  let rankDelta = a.rank.ord - b.rank.ord
 
   if rankDelta == 0:
-    bbRanks[squareRank(a)]
+    bbRanks[a.rank]
   elif fileDelta == 0:
-    bbFiles[squareFile(a)]
+    bbFiles[a.file]
   elif abs(fileDelta) == abs(rankDelta):
     if fileDelta == rankDelta: bbDiagonals[a] else: bbAntiDiagonals[a]
   else:

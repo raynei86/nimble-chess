@@ -30,12 +30,26 @@ this file still describes the Nim 2 version until a module is rewritten.
 - The API may break where that helps. Return `Option` when there is only one
   possible reason for failure. An empty `Option.get` ends the program, so
   check `isSome` first.
-- Rewritten so far: `piece.nim`.
+- Converting an out-of-range integer to an enum is not checked, not even in a
+  debug build. Check the range before conversions such as `Square(index)`.
+- `echo` ignores a custom `$` for an enum. Use `square.name` instead.
+- Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
+  fast if the C compiler recognizes them.
+- Rewritten so far: `piece.nim`, `bitboard.nim`.
 
 API changes from the Nim 2 version:
 
 - `Piece.fromSymbol` takes a `char`, and `Piece.symbol` returns one.
 - `PieceType.fromSymbol` is new, and `PieceType.symbol` replaces `pieceSymbol`.
+- `FileIndex` and `RankIndex` are enums (`FileA`, `Rank1`) instead of integer
+  ranges, so that they cannot be mixed up. Use `ord` for arithmetic.
+- `square.file`, `square.rank` and `square.name` replace `squareFile`,
+  `squareRank` and `squareName`. `Square.fromName` replaces `parseSquare`.
+- `file.name` and `rank.name` return a `char`. `FileIndex.fromName` and
+  `RankIndex.fromName` take one, and replace `parseFile` and `parseRank`.
+- `distance`, `manhattanDistance`, `knightDistance`, `flipVertical`, `rotate90`
+  and the other square functions lost their `square` prefix.
+- `squareMirror` is gone. Use `flipVertical`.
 
 ## Quick start
 
@@ -79,6 +93,7 @@ Core library (`src/nimblechess/`):
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
 | `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
 | `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
+| `private/bits.nim` | internal bit scans based on compiler intrinsics |
 
 `src/nimblechess.nim` re-exports the core modules only. Polyglot, PGN, and
 the engine protocol layer are imported separately (`nimblechess/polyglot`,
