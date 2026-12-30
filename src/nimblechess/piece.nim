@@ -24,7 +24,7 @@ type
     color*: Color
 
 const
-  pieceSymbols: array[PieceType, string] = ["p", "n", "b", "r", "q", "k"]
+  pieceSymbols: array[PieceType, char] = ['p', 'n', 'b', 'r', 'q', 'k']
   unicodePieceSymbols: array[Color, array[PieceType, string]] = [
     ["♟", "♞", "♝", "♜", "♛", "♚"],
     ["♙", "♘", "♗", "♖", "♕", "♔"],
@@ -34,17 +34,15 @@ func opponent*(color: Color): Color =
   ## Gets the opposite color.
   if color == White: Black else: White
 
-func pieceSymbol*(pieceType: PieceType): string =
+func symbol*(pieceType: PieceType): char =
   ## Gets the lowercase symbol of a piece type, such as `p` or `k`.
   pieceSymbols[pieceType]
 
-func symbol*(piece: Piece): string =
+func symbol*(piece: Piece): char =
   ## Gets the symbol of a piece: uppercase for white pieces, lowercase for
   ## black pieces.
-  if piece.color == White:
-    pieceSymbol(piece.pieceType).toUpperAscii()
-  else:
-    pieceSymbol(piece.pieceType)
+  let symbol = piece.pieceType.symbol
+  if piece.color == White: symbol.toUpperAscii() else: symbol
 
 func unicodeSymbol*(piece: Piece, invertColor = false): string =
   ## Gets the Unicode symbol of a piece.
@@ -53,21 +51,30 @@ func unicodeSymbol*(piece: Piece, invertColor = false): string =
   let color = if invertColor: opponent(piece.color) else: piece.color
   unicodePieceSymbols[color][piece.pieceType]
 
-func fromSymbol*(_: typedesc[Piece], symbol: string): Option[Piece] =
+func fromSymbol*(_: typedesc[PieceType], symbol: char): Option[PieceType] =
+  ## Gets the piece type for a symbol such as `N` or `q`, ignoring its case.
+  ##
+  ## Returns none if the symbol is not one of `pnbrqkPNBRQK`.
+  let lower = symbol.toLowerAscii()
+  for pieceType in PieceType:
+    if pieceSymbols[pieceType] == lower:
+      return some(pieceType)
+
+  none[PieceType]()
+
+func fromSymbol*(_: typedesc[Piece], symbol: char): Option[Piece] =
   ## Creates a piece from a symbol such as `N` or `q`.
   ##
   ## Returns none if the symbol is not one of `pnbrqkPNBRQK`.
-  if symbol.len == 1:
-    let lower = symbol.toLowerAscii()
-    for pieceType in PieceType:
-      if pieceSymbols[pieceType] == lower:
-        let color = if symbol[0] in {'A'..'Z'}: White else: Black
-        return some(Piece(pieceType: pieceType, color: color))
+  let pieceType = PieceType.fromSymbol(symbol)
+  if pieceType.isNone:
+    return none[Piece]()
 
-  return none(Piece)
+  let color = if symbol in {'A'..'Z'}: White else: Black
+  some(Piece(pieceType: pieceType.get, color: color))
 
 func hash*(piece: Piece): Hash =
   hash(ord(piece.pieceType) * 2 + ord(piece.color))
 
 func `$`*(piece: Piece): string =
-  piece.symbol()
+  $piece.symbol
