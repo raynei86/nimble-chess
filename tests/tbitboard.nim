@@ -1,4 +1,4 @@
-import std/random
+import std/[random, sets]
 import nimblechess/[bitboard, piece]
 import ./minitest
 
@@ -14,7 +14,7 @@ func refSliding(square: Square, occupied: Bitboard,
           distance(Square(current), Square(current - delta)) > 2:
         break
       result = result or bbSquares[Square(current)]
-      if (occupied and bbSquares[Square(current)]) != 0:
+      if Square(current) in occupied:
         break
 
 func refRay(a, b: Square): Bitboard =
@@ -90,7 +90,7 @@ func refSquares(bb: Bitboard): seq[Square] =
   ## Collects the set squares from lowest to highest by testing each one.
   result = @[]
   for square in Square:
-    if (bb and bbSquares[square]) != 0:
+    if ((bb.bits shr square.ord) and 1) == 1:
       result.add(square)
 
 func reversed(squares: seq[Square]): seq[Square] =
@@ -102,7 +102,8 @@ proc sampleBitboards(count: int): seq[Bitboard] =
   ## Gets a few special bitboards followed by random ones.
   result = @[bbEmpty, bbAll, bbCorners, bbCenter]
   for _ in 0 ..< count:
-    result.add((uint64(rand(0xFFFF_FFFF)) shl 32) or uint64(rand(0xFFFF_FFFF)))
+    result.add(Bitboard(bits: (uint64(rand(0xFFFF_FFFF)) shl 32) or
+      uint64(rand(0xFFFF_FFFF))))
 
 suite "Square":
   test "file and rank":
@@ -118,6 +119,14 @@ suite "Square":
       check square(square.file, square.rank) == square
       check (bbFiles[square.file] and bbRanks[square.rank]) ==
         bbSquares[square]
+
+  test "from index":
+    for square in Square:
+      check Square.fromIndex(square.ord) == square
+    for file in FileIndex:
+      check FileIndex.fromIndex(file.ord) == file
+    for rank in RankIndex:
+      check RankIndex.fromIndex(rank.ord) == rank
 
   test "square names":
     check Square.A1.name == "a1"
@@ -224,6 +233,87 @@ suite "Square":
       check squaresMirrored[square] == flipVertical(square)
 
 suite "Bitboard":
+  test "constants":
+    for square in Square:
+      check bbSquares[square].bits == 1'u64 shl square.ord
+    check (bbLightSquares xor bbDarkSquares) == bbAll
+    check (bbLightSquares and bbDarkSquares) == bbEmpty
+    check Square.A1 in bbDarkSquares
+    check Square.H1 in bbLightSquares
+
+  test "operators":
+    check (bbRank2 and bbFileD) == bbD2
+    check (bbC1 or bbFileC) == bbFileC
+    check (bbRank4 xor bbE4) == (bbRank4 and not bbE4)
+    check not bbEmpty == bbAll
+    check (bbF3 shl 1) == bbG3
+    check (bbC8 shr 2) == bbA8
+    check bbRank4 != bbRank5
+
+  test "contains":
+    for bb in sampleBitboards(20):
+      let expected = refSquares(bb)
+      for square in Square:
+        check (square in bb) == (square in expected)
+
+  test "is subset":
+    check bbA1.isSubset(bbA1 or bbH1)
+    check bbA1.isSubset(bbA1)
+    check bbEmpty.isSubset(bbA1)
+    check not bbA1.isSubset(bbH1)
+    check not bbRank1.isSubset(bbA1)
+
+  test "incl and excl":
+    var bb = bbA1 or bbH8
+    bb.incl(Square.A3)
+    bb.incl(Square.A1)
+    check bb == (bbA1 or bbA3 or bbH8)
+    bb.excl(Square.H8)
+    bb.excl(Square.H8)
+    check bb == (bbA1 or bbA3)
+
+  test "pop":
+    var bb = bbC7 or bbA3
+    check bb.pop() == Square.A3
+    check bb == bbC7
+    check bb.pop() == Square.C7
+    check bb == bbEmpty
+
+  test "from squares":
+    check Bitboard.fromSquares([]) == bbEmpty
+    check Bitboard.fromSquares([Square.H5]) == bbH5
+    check Bitboard.fromSquares([Square.A1, Square.H8, Square.A1]) ==
+      (bbA1 or bbH8)
+
+  test "carry rippler":
+    var subsets: seq[Bitboard] = @[]
+    for subset in bbFileB.carryRippler:
+      check subset.isSubset(bbFileB)
+      check subset notin subsets
+      subsets.add(subset)
+    check subsets.len == 256
+
+    var count = 0
+    for subset in bbEmpty.carryRippler:
+      inc count
+    check count == 1
+
+  test "hash":
+    var bitboards = initHashSet[Bitboard]()
+    for bb in [bbA1, bbRank1, bbA1, bbEmpty]:
+      bitboards.incl(bb)
+    check bitboards.len == 3
+
+  test "string conversion":
+    check $(bbH8 or bbB7 or bbRank1) == """. . . . . . . 1
+. 1 . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+. . . . . . . .
+1 1 1 1 1 1 1 1"""
+
   test "shifts":
     let shifts = [
       shiftDown, shift2Down, shiftUp, shift2Up, shiftRight, shift2Right,
@@ -233,8 +323,7 @@ suite "Bitboard":
     for shift in shifts:
       for square in Square:
         let shifted = shift(bbSquares[square])
-        check popcount(shifted) <= 1
-        check popcount(shifted and bbAll) == popcount(shifted)
+        check shifted.len <= 1
 
     check shiftUp(bbSquares[Square.A1]) == bbSquares[Square.A2]
     check shiftDown(bbSquares[Square.H8]) == bbSquares[Square.H7]
@@ -244,7 +333,7 @@ suite "Bitboard":
     check shiftLeft(bbSquares[Square.A1]) == bbEmpty
 
   test "flip and rotate":
-    let letterR = 0x1E22_2212_0E0A_1222'u64
+    let letterR = Bitboard(bits: 0x1E22_2212_0E0A_1222'u64)
     check flipVertical(bbAll) == bbAll
     check flipHorizontal(bbAll) == bbAll
     check flipDiagonal(bbAll) == bbAll
@@ -253,19 +342,20 @@ suite "Bitboard":
     check rotate180(bbAll) == bbAll
     check rotate270(bbAll) == bbAll
 
-    check flipVertical(letterR) == 0x2212_0A0E_1222_221E'u64
-    check flipHorizontal(letterR) == 0x7844_4448_7050_4844'u64
-    check flipDiagonal(letterR) == 0x0000_6192_8C88_FF00'u64
-    check flipAntiDiagonal(letterR) == 0x00FF_1131_4986_0000'u64
-    check rotate90(letterR) == 0x00FF_888C_9261_0000'u64
-    check rotate180(letterR) == 0x4448_5070_4844_4478'u64
-    check rotate270(letterR) == 0x0000_8649_3111_FF00'u64
+    check flipVertical(letterR) == Bitboard(bits: 0x2212_0A0E_1222_221E'u64)
+    check flipHorizontal(letterR) == Bitboard(bits: 0x7844_4448_7050_4844'u64)
+    check flipDiagonal(letterR) == Bitboard(bits: 0x0000_6192_8C88_FF00'u64)
+    check flipAntiDiagonal(letterR) == Bitboard(bits: 0x00FF_1131_4986_0000'u64)
+    check rotate90(letterR) == Bitboard(bits: 0x00FF_888C_9261_0000'u64)
+    check rotate180(letterR) == Bitboard(bits: 0x4448_5070_4844_4478'u64)
+    check rotate270(letterR) == Bitboard(bits: 0x0000_8649_3111_FF00'u64)
 
   test "least and most significant bit":
-    check lsb(bbEmpty).isNone
-    check msb(bbEmpty).isNone
-    check lsb(bbSquares[Square.G7] or bbSquares[Square.G8]) == some(Square.G7)
-    check msb(bbSquares[Square.G7] or bbSquares[Square.G8]) == some(Square.G8)
+    check lsb(bbG7 or bbG8) == Square.G7
+    check msb(bbG7 or bbG8) == Square.G8
+    for square in Square:
+      check lsb(bbSquares[square]) == square
+      check msb(bbSquares[square]) == square
 
   test "scan":
     randomize(7)
@@ -275,21 +365,22 @@ suite "Bitboard":
 
     for bb in bitboards:
       let expected = refSquares(bb)
-      check popcount(bb) == expected.len
+      check bb.len == expected.len
 
       var forward: seq[Square] = @[]
-      for square in scanForward(bb):
+      for square in bb:
         forward.add(square)
       check forward == expected
 
       var backward: seq[Square] = @[]
-      for square in scanReversed(bb):
+      for square in bb.itemsReversed:
         backward.add(square)
       check backward == reversed(expected)
 
-      if expected.len > 0:
-        check lsb(bb) == some(expected[0])
-        check msb(bb) == some(expected[expected.len - 1])
+      check (bb == bbEmpty) == (expected.len == 0)
+      if bb != bbEmpty:
+        check lsb(bb) == expected[0]
+        check msb(bb) == expected[expected.len - 1]
 
   test "attacks":
     randomize(42)

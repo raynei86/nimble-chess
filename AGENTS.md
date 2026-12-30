@@ -22,7 +22,9 @@ this file still describes the Nim 2 version until a module is rewritten.
 
 - `nimble test` runs only the tests listed in `nimonyTests` in
   `nimblechess.nimble`. Add a test there when its module is rewritten.
-- Write plain Nimony: no `when defined(nimony)` and no Nim 2 fallbacks.
+- Write plain Nimony: no `when defined(nimony)` and no Nim 2 fallbacks. Look
+  for Nimony features that help, such as contracts, before translating a module
+  line by line.
 - `nimony.args` and `nimony.paths` hold the compiler options and search paths.
 - Tests use `tests/minitest.nim`, because Nimony has no `unittest`. Import the
   module under test directly, since `import nimblechess` pulls in modules that
@@ -30,8 +32,20 @@ this file still describes the Nim 2 version until a module is rewritten.
 - The API may break where that helps. Return `Option` when there is only one
   possible reason for failure. An empty `Option.get` ends the program, so
   check `isSome` first.
+- State preconditions with `{.requires.}`. The compiler rejects a call that it
+  can prove wrong. A call that it cannot decide is checked at run time, except
+  with `-d:danger`.
+- The compiler can prove `bb.lsb`, `bb.msb` and `bb.pop()` after a check such as
+  `bb != bbEmpty`. Store an expression such as `a and b` in a `let` first, since
+  it only follows variables and their fields.
+- `{.assume.}` is not checked at all. Use it only for facts that the compiler
+  cannot know, such as the range of a bit scan.
+- `{.feature: "staticContracts".}` requires every contract to be proven. It
+  cannot be used yet, because it also rejects array lookups by enum.
 - Converting an out-of-range integer to an enum is not checked, not even in a
-  debug build. Check the range before conversions such as `Square(index)`.
+  debug build. Use `Square.fromIndex(index)` unless the range is obvious.
+- When a module runs its own code at compile time, `in` cannot find a `contains`
+  from that same module. Call `bb.contains(square)` there.
 - `echo` ignores a custom `$` for an enum. Use `square.name` instead.
 - Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
   fast if the C compiler recognizes them.
@@ -51,6 +65,14 @@ API changes from the Nim 2 version:
 - `distance`, `manhattanDistance`, `knightDistance`, `flipVertical`, `rotate90`
   and the other square functions lost their `square` prefix.
 - `squareMirror` is gone. Use `flipVertical`.
+- `Bitboard` is an object with a `bits` field instead of a `uint64`, and
+  replaces `SquareSet`. Use `Bitboard(bits: value)` and `bb.bits` to convert.
+- `bb.len` replaces `popcount` and `card`. Iterating over a bitboard replaces
+  `scanForward`, and `itemsReversed` replaces `scanReversed`.
+- `lsb`, `msb` and `pop` return a `Square` instead of an `Option`, and require
+  that the bitboard is not empty.
+- `and`, `or`, `xor`, `not`, `shl`, `shr` and `isSubset` replace the `SquareSet`
+  operators. `Bitboard.fromSquares` replaces `initSquareSet`.
 
 ## Quick start
 
@@ -84,7 +106,6 @@ Core library (`src/nimblechess/`):
 |-----------------|------------------------------------------------------------------|
 | `piece.nim`     | `Color`, `PieceType`, `Piece`, symbols                           |
 | `bitboard.nim`  | `Square`, `Bitboard`, attack/ray tables, flips/rotations         |
-| `squareset.nim` | `SquareSet` (distinct `Bitboard`) with set operators             |
 | `move.nim`      | `Move`, UCI parsing/formatting, 16-bit `pack`                    |
 | `status.nim`    | `Status` reasons why a position is invalid                       |
 | `outcome.nim`   | `Termination`, `Outcome`                                         |
@@ -187,16 +208,19 @@ Zobrist hash.
   `generateLegalCaptures`/`generateLegalQuietMoves` (or the pseudo-legal
   variants) instead of filtering `isCapture` over all moves. The quiet mask
   must include our castling rook squares and exclude the en passant square.
-- **`SquareSet` is `distinct Bitboard`.** Uses set semantics (`+`, `*`, `-`,
-  `<=`) and `<<`/`>>` for shifts because `shl`/`shr` cannot be overloaded.
+- **`Bitboard` is an object.** It holds a single `uint64`, but cannot be mixed
+  up with an integer. It is not a `distinct uint64`, because the compiler cannot
+  prove contracts for distinct types. Its operators are templates, because
+  functions made perft about 5% slower.
 - **Absence is `Option`.** Use `Option[T]` for values that may not exist.
 - **Recoverable errors are `Result`.** Parsing user input (`setFen`,
   `parseUci`, `parseSan`, `setEpd`, `pack`, `unpack`, ...) returns
   `Result[..., string]`. Exceptions/defects are reserved for programmer
   errors and failed assertions.
 - **Naming/style.** camelCase identifiers. Doc comments use single backticks.
-  No explicit `{.inline.}` pragmas. Do not explicitly mention python-chess in module
-  documentation unless there are large deviations from it. Skip XBoard code.
+  Use `{.inline.}` only where a benchmark shows that it helps. Do not explicitly
+  mention python-chess in module documentation unless there are large deviations
+  from it. Skip XBoard code.
 - **Move representation.** The public move stack stores moves in the board's
   notation (standard castling `e1g1`, or king-takes-rook `e1h1` in Chess960).
   `push` normalizes to the internal king-takes-rook form, then stores the
