@@ -46,11 +46,15 @@ this file still describes the Nim 2 version until a module is rewritten.
   debug build. Use `Square.fromIndex(index)` unless the range is obvious.
 - When a module runs its own code at compile time, `in` cannot find a `contains`
   from that same module. Call `bb.contains(square)` there.
+- `static:` blocks are not supported. To check something at compile time, write
+  `when not condition: {.error: "message".}` instead.
 - `echo` ignores a custom `$` for an enum. Use `square.name` instead.
 - Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
   fast if the C compiler recognizes them.
+- `tests/tzobristkeys.nim` tests the keys only. `tests/tzobrist.nim` needs
+  `Board`, so merge the two when `board.nim` is rewritten.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`.
+  `outcome.nim`, `zobrist.nim`.
 
 API changes from the Nim 2 version:
 
@@ -73,6 +77,9 @@ API changes from the Nim 2 version:
   that the bitboard is not empty.
 - `and`, `or`, `xor`, `not`, `shl`, `shr` and `isSubset` replace the `SquareSet`
   operators. `Bitboard.fromSquares` replaces `initSquareSet`.
+- `zobristKeys.pieces`, `.blackToMove`, `.castling` and `.epFile` replace
+  `zobristPieceKeys`, `zobristTurnKey`, `zobristCastlingKeys` and
+  `zobristEpKeys`.
 
 ## Quick start
 
