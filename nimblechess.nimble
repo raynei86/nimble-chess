@@ -3,7 +3,7 @@
 version       = "1.2.0"
 author        = "Lihui Zhang"
 description   = "A nimble python-chess"
-license       = "MIT"
+license       = "GPL-3.0-or-later"
 srcDir        = "src"
 
 
