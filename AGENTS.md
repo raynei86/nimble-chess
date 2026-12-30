@@ -14,6 +14,29 @@ change.
 - Standard chess and Chess960 are implemented. Standard chess is the top
   priority; the other Lichess variants are planned eventually.
 
+## Nimony rewrite (this branch)
+
+The `nimony` branch rewrites the library for Nimony, one module at a time in
+dependency order. `master` keeps the frozen Nim 2 implementation. The rest of
+this file still describes the Nim 2 version until a module is rewritten.
+
+- `nimble test` runs only the tests listed in `nimonyTests` in
+  `nimblechess.nimble`. Add a test there when its module is rewritten.
+- Write plain Nimony: no `when defined(nimony)` and no Nim 2 fallbacks.
+- `nimony.args` and `nimony.paths` hold the compiler options and search paths.
+- Tests use `tests/minitest.nim`, because Nimony has no `unittest`. Import the
+  module under test directly, since `import nimblechess` pulls in modules that
+  have not been rewritten yet.
+- The API may break where that helps. Return `Option` when there is only one
+  possible reason for failure. An empty `Option.get` ends the program, so
+  check `isSome` first.
+- Rewritten so far: `piece.nim`.
+
+API changes from the Nim 2 version:
+
+- `Piece.fromSymbol` takes a `char`, and `Piece.symbol` returns one.
+- `PieceType.fromSymbol` is new, and `PieceType.symbol` replaces `pieceSymbol`.
+
 ## Quick start
 
 Requirements: Nim >= 2.4.0, Nimble.

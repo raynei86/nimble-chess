@@ -13,6 +13,13 @@ requires "nim >= 2.4.0"
 requires "results >= 0.5.1"
 requires "regex >= 0.27.0"
 
+# Tests of the modules that have been rewritten for Nimony so far.
+const nimonyTests = ["tpiece"]
+
+task test, "run the tests of the modules rewritten for Nimony":
+  for name in nimonyTests:
+    exec "nimony c -r --nimcache:nimcache --outdir:build tests/" & name & ".nim"
+
 const documentationDir = "htmldocs/"
 
 task docs, "generate HTML documentation":
