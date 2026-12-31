@@ -20,6 +20,10 @@ The `nimony` branch rewrites the library for Nimony, one module at a time in
 dependency order. `master` keeps the frozen Nim 2 implementation. The rest of
 this file still describes the Nim 2 version until a module is rewritten.
 
+`NIMONY.md` collects what we learn about Nimony: performance, useful features,
+bugs and complaints. Update it whenever you find something new, and check a
+finding with a small program before adding it.
+
 - `nimble test` runs only the tests listed in `nimonyTests` in
   `nimblechess.nimble`. Add a test there when its module is rewritten.
 - Write plain Nimony: no `when defined(nimony)` and no Nim 2 fallbacks. Look
@@ -59,7 +63,7 @@ this file still describes the Nim 2 version until a module is rewritten.
 - `static:` blocks are not supported. To check something at compile time, write
   `when not condition: {.error: "message".}` instead.
 - The compiler rejects a call that may pass the same variable twice, such as
-  `swap(a[0], a[1])`. Copy the values instead.
+  `swap(a[White], a[Black])`. Copy the values instead.
 - A sequence of named tuples cannot be passed as one of unnamed tuples.
 - `echo` ignores a custom `$` for an enum. Use `square.name` instead.
 - Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
@@ -79,12 +83,13 @@ this file still describes the Nim 2 version until a module is rewritten.
   type, not with an `int`.
 - `var board = initBoard()` does not compile at the top level of a file that
   imports `board.nim`, because the module has the same name. It works inside a
-  procedure or a block. Exporting the module from another one does not help, so
-  solve this when `nimblechess.nim` is rewritten.
+  procedure or a block. Exporting the module from another one does not help, but
+  exporting its names does, as `board.nim` does for `outcome.nim`. Use this to
+  solve the problem when `nimblechess.nim` is rewritten.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, and the state, setup and moves
-  in `board.nim`. The end of the game, validity and notation are still missing
-  from `board.nim`. Look at `master` for the Nim 2 version and its tests.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, and `board.nim` except for
+  notation, such as FEN, SAN and EPD. Look at `master` for the Nim 2 version and
+  its tests.
 
 API changes from the Nim 2 version:
 
@@ -141,8 +146,11 @@ API changes from the Nim 2 version:
 - `isIntoCheck(move)` is gone. Use `not board.isLegal(move)`.
 - Pawns on the first rank cannot move two squares. That was only useful for a
   variant.
+- `isRepetition`, `canClaimThreefoldRepetition` and `outcome` compare the
+  positions on the move stack, instead of taking back all moves.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
-  `Termination` and the Chess960 functions are gone. A `~` in a FEN is an error.
+  `Termination`, `isVariantEnd` and the like, and the Chess960 functions are
+  gone. A `~` in a FEN is an error.
 
 ## Quick start
 
@@ -283,7 +291,7 @@ Zobrist hash.
 - **`Bitboard` is an object.** It holds a single `uint64`, but cannot be mixed
   up with an integer. It is not a `distinct uint64`, because the compiler cannot
   prove contracts for distinct types. Its operators are templates, because
-  functions made perft about 5% slower.
+  functions made perft 2% to 5% slower.
 - **Absence is `Option`.** Use `Option[T]` for values that may not exist.
 - **Recoverable errors are `Result`.** Parsing user input (`fromBoardFen`,
   `parseUci`, `parseSan`, `setEpd`, `pack`, `unpack`, ...) returns
@@ -395,9 +403,9 @@ Not done / planned:
 
 Known caveats:
 
-- `isRepetition`/claim checks replay history and copy the board; they are not
-  suitable per search node. A search should keep its own Zobrist key stack.
-- `outcome`/claim checks can be slow because of repetition detection.
+- `isRepetition` compares every second position since the last capture or pawn
+  move, which takes about 2 ns each. `canClaimThreefoldRepetition` tries every
+  legal move, so it takes 1 to 3 microseconds. Do not call it in a search.
 - `pack` accepts variants 2/3 on unpack but never emits them.
 - PGN has no visitor/`accept` infrastructure, exporter classes, arrows
   (`[%csl]`/`[%cal]`), or streaming `readHeaders`/`skipGame`. `readGame`

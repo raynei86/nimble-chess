@@ -4,8 +4,8 @@
 ## the own king in check. A legal move may not.
 
 import std/options
-import ./[baseboard, move, zobrist]
-export baseboard, move
+import ./[baseboard, move, outcome, status, zobrist]
+export baseboard, move, Outcome, Termination, Status
 
 type
   CastlingRight* = enum
@@ -835,10 +835,14 @@ func isIrreversible*(board: Board, move: Move): bool =
     lostCastlingRights[move.fromSquare] + lostCastlingRights[move.toSquare]
   board.cleanCastlingRights * lost != {}
 
-func isSamePosition(a, b: Board): bool =
+func isSamePosition(a, b: Position): bool =
   ## Tests if the pieces and the possible moves are the same.
-  a.base == b.base and a.turn == b.turn and
-    a.cleanCastlingRights == b.cleanCastlingRights and
+  if a.turn != b.turn or a.base != b.base:
+    return false
+
+  let a = Board(position: a)
+  let b = Board(position: b)
+  a.cleanCastlingRights == b.cleanCastlingRights and
     (if a.hasLegalEnPassant: a.epSquare else: none[Square]()) ==
     (if b.hasLegalEnPassant: b.epSquare else: none[Square]())
 
@@ -848,4 +852,256 @@ func `==`*(a, b: Board): bool =
   ## The move stacks are not compared, and an en passant square only counts if
   ## there is a legal capture.
   a.halfmoveClock == b.halfmoveClock and
-    a.fullmoveNumber == b.fullmoveNumber and a.isSamePosition(b)
+    a.fullmoveNumber == b.fullmoveNumber and
+    a.position.isSamePosition(b.position)
+
+# The end of the game.
+
+func hasLegalMoves(board: Board): bool =
+  ## Tests if there is a legal move.
+  result = false
+  for move in board.legalMoves:
+    return true
+
+func isCheckmate*(board: Board): bool =
+  ## Tests if the color to move is in check and has no legal moves.
+  board.isCheck and not board.hasLegalMoves
+
+func isStalemate*(board: Board): bool =
+  ## Tests if the color to move is not in check, but has no legal moves.
+  not board.isCheck and not board.hasLegalMoves
+
+func hasInsufficientMaterial*(board: Board, color: Color): bool =
+  ## Tests if a color does not have enough pieces to ever give checkmate.
+  ##
+  ## Only the pieces and the colors of the squares of the bishops count. If this
+  ## is false, it may still be impossible to win, such as when all pawns are
+  ## blocked.
+  let ours = board.byColor[color]
+  if (ours and (board.pawns or board.rooks or board.queens)) != bbEmpty:
+    return false
+
+  # One knight can only give checkmate if the other king is blocked by its own
+  # pieces, and queens are not enough for that.
+  if (ours and board.knights) != bbEmpty:
+    let blockers =
+      board.byColor[opponent(color)] and not (board.kings or board.queens)
+    return ours.len <= 2 and blockers == bbEmpty
+
+  # Bishops on squares of one color need a pawn, a knight or a bishop on squares
+  # of the other color, no matter whose it is.
+  if (ours and board.bishops) != bbEmpty:
+    let sameSquares = (board.bishops and bbDarkSquares) == bbEmpty or
+      (board.bishops and bbLightSquares) == bbEmpty
+    return sameSquares and (board.pawns or board.knights) == bbEmpty
+
+  true
+
+func isInsufficientMaterial*(board: Board): bool =
+  ## Tests if neither color has enough pieces to ever give checkmate.
+  board.hasInsufficientMaterial(White) and board.hasInsufficientMaterial(Black)
+
+func isFiftyMoves*(board: Board): bool =
+  ## Tests if each color has made fifty moves since the last capture or pawn
+  ## move, and the game is not over by checkmate or stalemate.
+  board.halfmoveClock >= 100 and board.hasLegalMoves
+
+func isSeventyfiveMoves*(board: Board): bool =
+  ## Tests if each color has made seventy-five moves since the last capture or
+  ## pawn move, and the game is not over by checkmate or stalemate.
+  ##
+  ## This is a draw, even if nobody claims it.
+  board.halfmoveClock >= 150 and board.hasLegalMoves
+
+func canClaimFiftyMoves*(board: Board): bool =
+  ## Tests if the color to move can claim a draw by the fifty-move rule.
+  ##
+  ## A legal move that would complete the fifty moves is enough. It does not
+  ## have to be made, so it may even give checkmate.
+  if board.halfmoveClock == 99:
+    result = false
+    for move in board.legalMoves(not board.pawns, not board.occupied):
+      return true
+  else:
+    result = board.isFiftyMoves
+
+func isRepetition*(board: Board, count = 3): bool =
+  ## Tests if the current position occurred at least the given number of times.
+  ##
+  ## Only the positions on the move stack are known. Two positions are the same
+  ## if they have the same pieces, color to move and possible moves.
+  var missing = count - 1
+
+  # A capture or a pawn move cannot be undone, and the colors take turns.
+  let first = board.stack.len - min(board.halfmoveClock, board.stack.len)
+  var index = board.stack.len - 2
+  while missing > 0 and index >= first:
+    if board.stack[index].position.isSamePosition(board.position):
+      dec missing
+    index -= 2
+  missing <= 0
+
+func isFivefoldRepetition*(board: Board): bool =
+  ## Tests if the current position occurred for the fifth time.
+  ##
+  ## This is a draw, even if nobody claims it.
+  board.isRepetition(5)
+
+func canClaimThreefoldRepetition*(board: Board): bool =
+  ## Tests if the color to move can claim a draw by threefold repetition.
+  ##
+  ## A legal move that would repeat a position for the third time is enough. It
+  ## does not have to be made.
+  if board.isRepetition(3):
+    return true
+
+  # Captures and pawn moves cannot repeat a position.
+  result = false
+  var next = board
+  for move in board.legalMoves(not board.pawns, not board.occupied):
+    next.push(move)
+    if next.isRepetition(3):
+      return true
+    next.pop()
+
+func canClaimDraw*(board: Board): bool =
+  ## Tests if the color to move can claim a draw by the fifty-move rule or by
+  ## threefold repetition.
+  board.canClaimFiftyMoves or board.canClaimThreefoldRepetition
+
+func termination(board: Board, claimDraw: bool): Option[Termination] =
+  ## Gets the reason for the game to be over, if it is.
+  if board.isCheckmate:
+    some(Termination.Checkmate)
+  elif board.isInsufficientMaterial:
+    some(Termination.InsufficientMaterial)
+  elif board.isStalemate:
+    some(Termination.Stalemate)
+  elif board.isSeventyfiveMoves:
+    some(Termination.SeventyfiveMoves)
+  elif board.isFivefoldRepetition:
+    some(Termination.FivefoldRepetition)
+  elif claimDraw and board.canClaimFiftyMoves:
+    some(Termination.FiftyMoves)
+  elif claimDraw and board.canClaimThreefoldRepetition:
+    some(Termination.ThreefoldRepetition)
+  else:
+    none[Termination]()
+
+func outcome*(board: Board, claimDraw = false): Option[Outcome] =
+  ## Gets the outcome of the game, if it is over.
+  ##
+  ## A draw by the fifty-move rule or by threefold repetition only counts if
+  ## `claimDraw` is true, because a player has to claim it.
+  let termination = board.termination(claimDraw)
+  if termination.isNone:
+    return none[Outcome]()
+
+  let winner =
+    if termination.get == Termination.Checkmate: some(opponent(board.turn))
+    else: none[Color]()
+  some(Outcome(termination: termination.get, winner: winner))
+
+func isGameOver*(board: Board, claimDraw = false): bool =
+  ## Tests if the game is over. See `outcome` for `claimDraw`.
+  board.termination(claimDraw).isSome
+
+func result*(board: Board, claimDraw = false): string =
+  ## Gets the result as `1-0`, `0-1` or `1/2-1/2`, or `*` if the game is not
+  ## over. See `outcome` for `claimDraw`.
+  let outcome = board.outcome(claimDraw)
+  if outcome.isSome: outcome.get.result else: "*"
+
+# Validity.
+
+func epOrigin(board: Board, epSquare: Square): Square =
+  ## Gets the square from which a pawn passed the en passant square.
+  square(epSquare.file, if board.turn == White: Rank7 else: Rank2)
+
+func hasValidEpSquare(board: Board): bool =
+  ## Tests if a pawn can have passed the en passant square in the last move.
+  if board.epSquare.isNone:
+    return true
+
+  let epSquare = board.epSquare.get
+  let passed = bbSquares[epSquare] or bbSquares[board.epOrigin(epSquare)]
+  epSquare.rank == (if board.turn == White: Rank6 else: Rank3) and
+    board.epPawnSquare(epSquare) in
+      board.pieces(Pawn, opponent(board.turn)) and
+    (passed and board.occupied) == bbEmpty
+
+func hasTooMuchMaterial(board: Board, color: Color): bool =
+  ## Tests if a color has more pieces than promotions allow.
+  let ours = board.byColor[color]
+  let promoted =
+    max((ours and board.kings).len - 1, 0) +
+    max((ours and board.queens).len - 1, 0) +
+    max((ours and board.rooks).len - 2, 0) +
+    max((ours and board.knights).len - 2, 0) +
+    max((ours and board.bishops and bbLightSquares).len - 1, 0) +
+    max((ours and board.bishops and bbDarkSquares).len - 1, 0)
+  (ours and board.pawns).len + promoted > 8
+
+func hasImpossibleCheck(board: Board): bool =
+  ## Tests if the last move cannot have given the check, if there is one.
+  let checkers = board.checkers
+  if checkers == bbEmpty:
+    return false
+  let kings = board.pieces(King, board.turn)
+
+  # Only one checker can be the piece that moved, and the pieces that do not
+  # slide cannot give a discovered check.
+  if (checkers and (board.pawns or board.knights or board.kings)).len > 1:
+    return true
+
+  if board.epSquare.isSome and board.hasValidEpSquare:
+    # The pawn gives check, or was the only piece in the way before it moved.
+    let epSquare = board.epSquare.get
+    let pawn = board.epPawnSquare(epSquare)
+    if checkers.len > 1:
+      return true
+    if checkers.msb == pawn:
+      return false
+    let occupied = (board.occupied and not bbSquares[pawn]) or
+      bbSquares[board.epOrigin(epSquare)]
+    result = false
+    for king in kings:
+      if board.isAttackedBy(opponent(board.turn), king, occupied):
+        return true
+  else:
+    # A move can give two checks at once, but not on the same line.
+    result = checkers.len > 2 or
+      (checkers.len == 2 and
+        (ray(checkers.lsb, checkers.msb) and kings) != bbEmpty)
+
+func status*(board: Board): set[Status] =
+  ## Gets the reasons why the position is invalid.
+  ##
+  ## The position is valid if there are none. It may still be impossible to
+  ## reach in a game.
+  result = {}
+  if board.occupied == bbEmpty:
+    result.incl(Status.EmptyBoard)
+  if (board.pawns and bbBackranks) != bbEmpty:
+    result.incl(Status.PawnsOnBackrank)
+  if board.castlingRights != board.cleanCastlingRights:
+    result.incl(Status.InvalidCastlingRights)
+  if not board.hasValidEpSquare:
+    result.incl(Status.InvalidEpSquare)
+  if board.wasIntoCheck:
+    result.incl(Status.OppositeCheck)
+  if board.hasImpossibleCheck:
+    result.incl(Status.ImpossibleCheck)
+
+  for color in Color:
+    let kings = board.pieces(King, color)
+    if kings == bbEmpty:
+      result.incl(Status.MissingKing)
+    elif kings.len > 1:
+      result.incl(Status.TooManyKings)
+    if board.hasTooMuchMaterial(color):
+      result.incl(Status.TooMuchMaterial)
+
+func isValid*(board: Board): bool =
+  ## Tests if there is nothing wrong with the position. See `status`.
+  board.status == {}
