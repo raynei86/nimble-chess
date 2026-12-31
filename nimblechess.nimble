@@ -14,8 +14,8 @@ requires "results >= 0.5.1"
 requires "regex >= 0.27.0"
 
 # Tests of the modules that have been rewritten for Nimony so far.
-const nimonyTests = ["tpiece", "tbitboard", "tmove", "toutcome", "tzobristkeys",
-  "tbaseboard", "tboard"]
+const nimonyTests = ["tpiece", "tbitboard", "tmove", "toutcome", "tbaseboard",
+  "tboard", "tmovegen", "tzobrist"]
 
 task test, "run the tests of the modules rewritten for Nimony":
   for name in nimonyTests:

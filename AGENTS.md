@@ -64,8 +64,13 @@ this file still describes the Nim 2 version until a module is rewritten.
 - `echo` ignores a custom `$` for an enum. Use `square.name` instead.
 - Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
   fast if the C compiler recognizes them.
-- `tests/tzobristkeys.nim` tests the keys only. `tests/tzobrist.nim` needs
-  `Board`, so merge the two when `board.nim` is rewritten.
+- An iterator does not copy its arguments, so a loop sees every change to them.
+  The public iterators of `Board` start with `withoutStack`, which copies only
+  the position. That is as fast, and lets a loop push moves.
+- The compiler cannot prove anything about the length of a sequence, so `push`,
+  `pop` and `peek` are checked at run time.
+- `tests/positions.nim` reads a FEN for the tests. Replace it with
+  `Board.fromFen` when that is rewritten.
 - A function that returns `lent T` does not protect the original. Assigning to
   a part of the result compiles, and changes it. Return a copy instead.
 - `compiles` does not notice when a value that cannot be changed is passed to a
@@ -77,10 +82,9 @@ this file still describes the Nim 2 version until a module is rewritten.
   procedure or a block. Exporting the module from another one does not help, so
   solve this when `nimblechess.nim` is rewritten.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, and the state and setup in
-  `board.nim`. Moves, the end of the game, validity and notation are still
-  missing from `board.nim` and `tests/tboard.nim`. Look at `master` for the
-  Nim 2 versions.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, and the state, setup and moves
+  in `board.nim`. The end of the game, validity and notation are still missing
+  from `board.nim`. Look at `master` for the Nim 2 version and its tests.
 
 API changes from the Nim 2 version:
 
@@ -125,6 +129,18 @@ API changes from the Nim 2 version:
 - Assigning to `turn`, `castlingRights`, `epSquare`, `halfmoveClock` or
   `fullmoveNumber` keeps the hash correct. `board.pawns`, `board.occupied` and
   so on can only be read.
+- The iterators lost their `generate` prefix. `legalMoves`, `legalCaptures`,
+  `legalQuietMoves`, `castlingMoves` and the `pseudoLegal` versions all take
+  masks. `generateLegalEp` is `legalEnPassant`.
+- `castlingMoves` and the masks use the target square of the king, not the
+  square of the rook. A king that takes its own rook is not a legal move.
+- `pop` can be used without `discard`. `push`, `pop` and `peek` have contracts
+  instead of raising an error.
+- `moveStack` is an iterator, and `moveCount` replaces `moveStack.len`.
+- `checkers` returns a `Bitboard`, and replaces `checkersMask`.
+- `isIntoCheck(move)` is gone. Use `not board.isLegal(move)`.
+- Pawns on the first rank cannot move two squares. That was only useful for a
+  variant.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
   `Termination` and the Chess960 functions are gone. A `~` in a FEN is an error.
 
@@ -260,10 +276,10 @@ Zobrist hash.
   True`), so never assume raw ordinals match.
 - **`Status` is a set.** `set[Status]`; empty is valid, so there is no
   `Valid` member.
-- **Captures and quiets partition move generation.** Use
-  `generateLegalCaptures`/`generateLegalQuietMoves` (or the pseudo-legal
-  variants) instead of filtering `isCapture` over all moves. The quiet mask
-  must include our castling rook squares and exclude the en passant square.
+- **Captures and quiet moves partition move generation.** Use `legalCaptures`
+  and `legalQuietMoves` (or the pseudo-legal versions) instead of filtering
+  `isCapture` over all moves. A piece that is not a pawn can make a quiet move
+  to the en passant square, which the Nim 2 version misses.
 - **`Bitboard` is an object.** It holds a single `uint64`, but cannot be mixed
   up with an integer. It is not a `distinct uint64`, because the compiler cannot
   prove contracts for distinct types. Its operators are templates, because
@@ -277,20 +293,14 @@ Zobrist hash.
   Use `{.inline.}` only where a benchmark shows that it helps. Do not explicitly
   mention python-chess in module documentation unless there are large deviations
   from it. Skip XBoard code.
-- **Move representation.** The public move stack stores moves in the board's
-  notation (standard castling `e1g1`, or king-takes-rook `e1h1` in Chess960).
-  `push` normalizes to the internal king-takes-rook form, then stores the
-  board-notation move.
-- **Iterators take the board by value**, and inline iterators cannot use
-  `return`. Early exits need guarded blocks. Because the board is snapshotted
-  at loop entry, `push`/`pop` during iteration is safe.
+- **Move representation.** Castling is the move of the king, such as `e1g1`.
 - **Operator precedence.** In Nim, `==` binds tighter than `and`/`or`.
   Parenthesize bitboard comparisons, e.g.
   `(between(a, b) and mask) == square`.
 - **`func` can only call a proc parameter without side effects.** Its type needs
   the `noSideEffect` pragma, as in `transform`.
-- **Undo stack.** `pop()`/`peek()` raise `IndexDefect` on an empty stack.
-  `removePieceAt` is `{.discardable.}`.
+- **Undo stack.** The stack holds every move with the whole position before it,
+  so `pop` only copies it back.
 
 ## Zobrist hashing
 
@@ -299,8 +309,8 @@ Zobrist hash.
   reference vector guards the generator.
 - The hash contains piece-square keys, side to move, one key per castling rook
   square, and the EP file **only if a pseudo-legal EP capture exists**.
-- `zobristHash` is a private cached field. `setPiece`/`removePiece` XOR piece
-  keys; `push` handles turn/EP/castling deltas; `pop` restores the snapshot.
+- The hash is a private cached field. `putPiece`/`takePiece` XOR piece keys;
+  `push` handles turn/EP/castling deltas; `pop` restores the snapshot.
   All setup mutators recompute with `computeZobrist` at the end.
 - `computeZobrist` is the stateless oracle. The pinned start-position hash is
   `0x99F0FC22721D367D`.
