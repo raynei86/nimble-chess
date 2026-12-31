@@ -90,10 +90,9 @@ finding with a small program before adding it.
   `board.nim` exports. `initBoard(base, turn, ...)` creates any position and
   computes its hash once.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim` and `fen.nim`. The
-  rest of the notation is still missing: moves in UCI and SAN, EPD, and the
-  packed format. Look at `board.nim` on `master` for the Nim 2 version and its
-  tests.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim`, `fen.nim` and
+  `notation.nim`. EPD and the packed format are still missing. Look at
+  `board.nim` on `master` for the Nim 2 version and its tests.
 
 API changes from the Nim 2 version:
 
@@ -158,6 +157,12 @@ API changes from the Nim 2 version:
   with file letters such as `HAha`, and counters with anything but digits.
 - `castlingXfen`, `castlingShredderFen`, `shredderFen` and `setCastlingFen` are
   gone. Assign to `board.castlingRights` instead.
+- `parseUci`, `pushUci`, `san`, `lan`, `parseSan`, `pushSan` and `variationSan`
+  are in `notation.nim`.
+- `board.uci(move)` is gone. Use `move.uci`.
+- `parseUci` and `parseSan` reject a king that takes its own rook, such as
+  `e1h1`.
+- `board.withoutStack` is new. It copies the position without the move stack.
 - `isRepetition`, `canClaimThreefoldRepetition` and `outcome` compare the
   positions on the move stack, instead of taking back all moves.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
@@ -203,6 +208,7 @@ Core library (`src/nimblechess/`):
 | `zobrist.nim`   | deterministic Zobrist key tables                                 |
 | `board.nim`     | `Board`: rules, movegen, history, game end, validity             |
 | `fen.nim`       | reading and writing FEN                                          |
+| `notation.nim`  | reading and writing moves in UCI and SAN                         |
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
 | `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
 | `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
@@ -355,12 +361,9 @@ Zobrist hash.
   returns a binary `string`. Unpack accepts variant bytes `0`, `2`, and `3`
   (standard) but pack only emits standard variant 0. Nibbles: `12` = pushed
   EP pawn, `13`/`14` = castling rook, `15` = black king (black to move).
-- SAN uses the pure-Nim `regex` package. The pattern is a compile-time
-  `const`; nim-regex capture groups are **0-based** (`group(0)` is the first
-  capture, not the whole match). `parseSan` accepts both castling notations
-  and the null aliases `--`, `Z0`, `0000`, `@@@@`.
-- `Board.uci(move)` uses the board's notation; `Board.uci(move, chess960)`
-  forces a mode. `parseUci` accepts both standard and Chess960 castling.
+- `parseSan` reads a move from its end, because only the target square is always
+  there. It accepts both `O-O` and `0-0` for castling, and `--`, `Z0`, `0000`
+  and `@@@@` for a null move.
 
 ## Testing and validation
 

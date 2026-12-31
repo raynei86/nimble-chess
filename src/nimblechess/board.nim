@@ -530,7 +530,7 @@ iterator moveStack*(board: Board): Move =
   for pushed in board.stack:
     yield pushed.move
 
-func withoutStack(board: Board): Board =
+func withoutStack*(board: Board): Board =
   ## Gets a copy of the position, which is much smaller than the move stack.
   Board(position: board.position)
 

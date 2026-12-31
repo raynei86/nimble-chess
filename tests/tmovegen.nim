@@ -57,6 +57,9 @@ suite "Making moves":
     check board.root == start
     check board.root.moveCount == 0
     check start.root == start
+    check board.withoutStack == board
+    check board.withoutStack.moveCount == 0
+    check board.moveCount == 2
 
     board.clearStack()
     check board.moveCount == 0
