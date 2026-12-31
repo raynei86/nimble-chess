@@ -94,8 +94,8 @@ finding with a small program before adding it.
   computes its hash once.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
   `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim`, `fen.nim`,
-  `notation.nim` and `epd.nim`. The packed format is still missing. Look at
-  `board.nim` on `master` for the Nim 2 version and its tests.
+  `notation.nim`, `epd.nim` and `packed.nim`. Together they cover `board.nim`
+  on `master`, except for the variants. `nimblechess.nim` comes next.
 
 API changes from the Nim 2 version:
 
@@ -178,6 +178,12 @@ API changes from the Nim 2 version:
   sorted.
 - `hmvc` and `fmvn` must be whole numbers that are not negative. An opcode
   cannot contain a quote or a semicolon.
+- `board.pack` and `Board.fromPacked` are in `packed.nim`. `unpack` is gone.
+  Assign the new board instead.
+- `Board.fromPacked` rejects a castling rook outside its corner, an en passant
+  pawn on the wrong rank, and data after the position other than zeros.
+- `board.epSquare(mode)` is new. It gets the en passant square if this
+  `EnPassantMode` includes it.
 - `isRepetition`, `canClaimThreefoldRepetition` and `outcome` compare the
   positions on the move stack, instead of taking back all moves.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
@@ -225,6 +231,7 @@ Core library (`src/nimblechess/`):
 | `fen.nim`       | reading and writing FEN                                          |
 | `notation.nim`  | reading and writing moves in UCI and SAN                         |
 | `epd.nim`       | reading and writing EPD with operations                          |
+| `packed.nim`    | the binary format of Lichess for positions                       |
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
 | `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
 | `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
@@ -273,7 +280,7 @@ Board:
   `canClaimFiftyMoves`, `canClaimThreefoldRepetition`, `canClaimDraw`,
   `isRepetition`, `isFivefoldRepetition`, `isGameOver`, `outcome`, `result`.
 - Validity: `status` (a `set[Status]`, empty means valid), `isValid`.
-- Packing: `pack`, `unpack`.
+- Packing: `pack`, `Board.fromPacked`.
 
 EPD: `EpdValue` (a sum type), `EpdOperations` (a sequence of pairs),
 `epdValue(...)`, `epd(operations, ...)`, `value(opcode)`, `Board.fromEpd`.
@@ -329,7 +336,7 @@ Zobrist hash.
   functions made perft 2% to 5% slower.
 - **Absence is `Option`.** Use `Option[T]` for values that may not exist.
 - **Recoverable errors are `Result`.** Parsing user input (`fromBoardFen`,
-  `parseUci`, `parseSan`, `fromEpd`, `pack`, `unpack`, ...) returns
+  `parseUci`, `parseSan`, `fromEpd`, `pack`, `fromPacked`, ...) returns
   `Result[..., string]`. An argument that is simply out of range is a
   programmer error, so state it with `{.requires.}`.
 - **Naming/style.** camelCase identifiers. Doc comments use single backticks.
@@ -373,10 +380,11 @@ Zobrist hash.
 
 - `EnPassantMode.Legal` (default), `.PseudoLegal` and `.Always` control the en
   passant square in `fen`, `epd` and `pack`.
-- `pack`/`unpack` use the Lichess binary FEN / nnue-pytorch format. `pack`
-  returns a binary `string`. Unpack accepts variant bytes `0`, `2`, and `3`
-  (standard) but pack only emits standard variant 0. Nibbles: `12` = pushed
-  EP pawn, `13`/`14` = castling rook, `15` = black king (black to move).
+- `pack` and `fromPacked` use the binary FEN of Lichess in a `string`. The codes
+  above 11 are `12` for a pawn that can be captured en passant, `13` and `14`
+  for a rook that can castle, and `15` for the black king if it is black's turn.
+  `fromPacked` also accepts the variants `2` and `3`, but `pack` only writes
+  `0`.
 - `parseSan` reads a move from its end, because only the target square is always
   there. It accepts both `O-O` and `0-0` for castling, and `--`, `Z0`, `0000`
   and `@@@@` for a null move.
@@ -437,7 +445,6 @@ Known caveats:
 - `isRepetition` compares every second position since the last capture or pawn
   move, which takes about 2 ns each. `canClaimThreefoldRepetition` tries every
   legal move, so it takes 1 to 3 microseconds. Do not call it in a search.
-- `pack` accepts variants 2/3 on unpack but never emits them.
 - PGN has no visitor/`accept` infrastructure, exporter classes, arrows
   (`[%csl]`/`[%cal]`), or streaming `readHeaders`/`skipGame`. `readGame`
   parses the input string and returns its first game.

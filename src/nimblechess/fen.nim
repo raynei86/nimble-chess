@@ -12,13 +12,22 @@ const
 
 type
   EnPassantMode* {.pure.} = enum
-    ## When a FEN contains the en passant square.
+    ## When the en passant square is written.
     Legal
       ## If there is a legal en passant capture.
     PseudoLegal
       ## If there is a pseudo-legal en passant capture.
     Always
       ## After every pawn move of two squares.
+
+func epSquare*(board: Board, mode: EnPassantMode): Option[Square] =
+  ## Gets the en passant square, or none if it is not written in this mode.
+  let isWritten =
+    case mode
+    of EnPassantMode.Legal: board.hasLegalEnPassant
+    of EnPassantMode.PseudoLegal: board.hasPseudoLegalEnPassant
+    of EnPassantMode.Always: true
+  if isWritten: board.epSquare else: none[Square]()
 
 func epd*(board: Board, enPassant = EnPassantMode.Legal): string =
   ## Gets the position as an EPD, which is a FEN without the move counters.
@@ -34,13 +43,9 @@ func epd*(board: Board, enPassant = EnPassantMode.Legal): string =
   if rights == {}:
     result.add('-')
 
-  let hasEpSquare =
-    case enPassant
-    of EnPassantMode.Legal: board.hasLegalEnPassant
-    of EnPassantMode.PseudoLegal: board.hasPseudoLegalEnPassant
-    of EnPassantMode.Always: board.epSquare.isSome
+  let epSquare = board.epSquare(enPassant)
   result.add(' ')
-  result.add(if hasEpSquare: board.epSquare.get.name else: "-")
+  result.add(if epSquare.isSome: epSquare.get.name else: "-")
 
 func fen*(board: Board, enPassant = EnPassantMode.Legal): string =
   ## Gets the FEN of the position.

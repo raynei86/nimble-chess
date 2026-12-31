@@ -71,6 +71,8 @@ suite "FEN":
     check board.fen == pieces & "- 0 1"
     check board.fen(EnPassantMode.PseudoLegal) == pieces & "- 0 1"
     check board.fen(EnPassantMode.Always) == pieces & "e3 0 1"
+    check board.epSquare(EnPassantMode.Legal).isNone
+    check board.epSquare(EnPassantMode.Always) == some(Square.E3)
 
     # The pawn could capture, but that would expose the king.
     let pinned = "rnbqk1nr/bb3p1p/1q2r3/2pPp3/3P4/7P/1PP1NpPP/R1BQKBNR w KQkq "
