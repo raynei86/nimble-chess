@@ -77,14 +77,6 @@ R N B Q K B N R"""
     check board.byColor[Black] == (bbRank7 or bbRank8)
     check board.pieceCount == 32
 
-  test "promoted pieces":
-    var board = BaseBoard()
-    board.setPieceAt(Square.A8, whiteQueen, promoted = true)
-    board.setPieceAt(Square.B8, whiteQueen)
-    check board.promoted == bbA8
-    board.setPieceAt(Square.A8, whiteQueen)
-    check board.promoted == bbEmpty
-
   test "king":
     var board = initBaseBoard()
     check board.king(White) == some(Square.E1)
@@ -170,6 +162,40 @@ R N B Q K B N R"""
     check board.pin(White, Square.A3) == bbFileA
     check board.pin(White, Square.B2) == bbAll
 
+  test "board fen":
+    for fen in [
+      startingBoardFen,
+      "8/8/8/8/8/8/8/8",
+      "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R",
+      "7k/1p1qn1b1/pB1p1n2/3Pp3/4Pp1p/2QN1B2/PP4PP/6K1",
+    ]:
+      check valueOf(BaseBoard.fromBoardFen(fen)).boardFen == fen
+
+    check initBaseBoard().boardFen == startingBoardFen
+    check valueOf(BaseBoard.fromBoardFen(" 8/8/8/4k3/8/8/8/4R3\n")) ==
+      boardWith([(Square.E5, blackKing), (Square.E1, whiteRook)])
+
+  test "invalid board fens":
+    for (fen, message) in [
+      ("8/8/8/8/8/8/8/8 w - - 0 1",
+        "expected position part of fen, got multiple parts: "),
+      ("8/8/8/8/8/8/8", "expected 8 rows in position part of fen: "),
+      ("8/8/8/8/8/8/8/8/8", "expected 8 rows in position part of fen: "),
+      ("", "expected 8 rows in position part of fen: "),
+      ("8/8/44/8/8/8/8/8", "two subsequent digits in position part of fen: "),
+      ("7x/8/8/8/8/8/8/8", "invalid character in position part of fen: "),
+      ("9/8/8/8/8/8/8/8", "invalid character in position part of fen: "),
+      ("Q~7/8/8/8/8/8/8/8", "invalid character in position part of fen: "),
+      ("7/8/8/8/8/8/8/8",
+        "expected 8 columns per row in position part of fen: "),
+      ("8/8/8/8/8/8/8/8Q",
+        "expected 8 columns per row in position part of fen: "),
+      ("8/8/8/pppppppppp/8/8/8/8",
+        "expected 8 columns per row in position part of fen: "),
+    ]:
+      check BaseBoard.fromBoardFen(fen).error("no error") == message & fen
+
   test "unicode":
     let board = boardWith([(Square.A8, blackRook), (Square.G8, blackKing),
       (Square.B7, blackPawn), (Square.D4, whiteQueen), (Square.H1, whiteKing)])
@@ -204,12 +230,9 @@ R N B Q K B N R"""
    h g f e d c b a"""
 
   test "transform":
-    var board = boardWith([(Square.A1, whiteRook), (Square.C7, blackPawn)])
-    board.setPieceAt(Square.B8, whiteQueen, promoted = true)
-
-    var expected = boardWith([(Square.A8, whiteRook), (Square.C2, blackPawn)])
-    expected.setPieceAt(Square.B1, whiteQueen, promoted = true)
-    check board.transform(flipVertical) == expected
+    let board = boardWith([(Square.A1, whiteRook), (Square.C7, blackPawn)])
+    check board.transform(flipVertical) ==
+      boardWith([(Square.A8, whiteRook), (Square.C2, blackPawn)])
 
   test "mirror":
     check initBaseBoard().mirror == initBaseBoard()

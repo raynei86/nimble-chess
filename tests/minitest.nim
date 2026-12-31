@@ -3,7 +3,7 @@
 ## A failed check is reported with its location and sets the exit status of the
 ## program to 1. The remaining checks still run.
 
-import std/syncio
+import std/[result, syncio]
 
 {.feature: "assumeSync".}
 
@@ -48,3 +48,16 @@ template check*(condition: untyped) {.untyped.} =
   if not (condition):
     let location = instantiationInfo()
     failCheck(location.filename, location.line, astToStr(condition))
+
+proc quitWithError*(filename: string, line: int, message: string) {.noreturn.} =
+  ## Reports an unexpected error and ends the program.
+  quit(filename & "(" & $line & "): unexpected error: " & message)
+
+template valueOf*(parsed: untyped): untyped {.untyped.} =
+  ## Gets the value of a `Result`, or ends the program with its error.
+  case parsed
+  of Ok(value):
+    value
+  of Err(message):
+    quitWithError(instantiationInfo().filename, instantiationInfo().line,
+      message)

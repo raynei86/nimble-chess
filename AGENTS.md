@@ -11,8 +11,8 @@ change.
 
 - The goal is an idiomatic Nim library, not a line-for-line translation.
 - The project is AI-assisted; the human owner orchestrates and verifies.
-- Standard chess and Chess960 are implemented. Standard chess is the top
-  priority; the other Lichess variants are planned eventually.
+- Only standard chess is supported. The Nimony rewrite leaves out Chess960 and
+  every other variant.
 
 ## Nimony rewrite (this branch)
 
@@ -25,6 +25,9 @@ this file still describes the Nim 2 version until a module is rewritten.
 - Write plain Nimony: no `when defined(nimony)` and no Nim 2 fallbacks. Look
   for Nimony features that help, such as contracts, before translating a module
   line by line.
+- Leave out variant code when rewriting a module: the `chess960` flag, castling
+  as king takes rook, Shredder-FEN and X-FEN castling rights, drops, and pieces
+  marked as promoted.
 - `nimony.args` and `nimony.paths` hold the compiler options and search paths.
 - Tests use `tests/minitest.nim`, because Nimony has no `unittest`. Import the
   module under test directly, since `import nimblechess` pulls in modules that
@@ -32,6 +35,13 @@ this file still describes the Nim 2 version until a module is rewritten.
 - The API may break where that helps. Return `Option` when there is only one
   possible reason for failure. An empty `Option.get` ends the program, so
   check `isSome` first.
+- Parsers return `Result[T, string]` from `std/result`. Write `return ok(value)`
+  and `return err(message)`, use `? parse(text)` to pass an error on, and handle
+  one with `case result` and the branches `of Ok(value)` and `of Err(message)`.
+- `Result[void, string]` is not allowed. Return the new value instead of
+  changing a parameter.
+- `get` needs a default value, which hides errors. Tests use `valueOf` from
+  `tests/minitest.nim`, which reports the error and ends the program.
 - State preconditions with `{.requires.}`. The compiler rejects a call that it
   can prove wrong. A call that it cannot decide is checked at run time, except
   with `-d:danger`.
@@ -57,8 +67,7 @@ this file still describes the Nim 2 version until a module is rewritten.
 - `tests/tzobristkeys.nim` tests the keys only. `tests/tzobrist.nim` needs
   `Board`, so merge the two when `board.nim` is rewritten.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`. The FEN and Chess960 functions
-  of `BaseBoard` are still missing. The Nim 2 version is on `master`.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`.
 
 API changes from the Nim 2 version:
 
@@ -90,6 +99,9 @@ API changes from the Nim 2 version:
   the functions ending in `Mask`.
 - `resetBoard`, `clearBoard`, `applyTransform` and `applyMirror` are gone from
   `BaseBoard`. Assign a new board instead, such as `board = board.mirror`.
+- `setBoardFen` is gone from `BaseBoard` too. Use `BaseBoard.fromBoardFen`.
+- `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
+  `Termination` and the Chess960 functions are gone. A `~` in a FEN is an error.
 
 ## Quick start
 
@@ -126,7 +138,7 @@ Core library (`src/nimblechess/`):
 | `move.nim`      | `Move`, UCI parsing/formatting, 16-bit `pack`                    |
 | `status.nim`    | `Status` reasons why a position is invalid                       |
 | `outcome.nim`   | `Termination`, `Outcome`                                         |
-| `baseboard.nim` | `BaseBoard`: placement, board FEN, Chess960 setup, attacks, pins |
+| `baseboard.nim` | `BaseBoard`: placement, board FEN, attacks, pins                 |
 | `zobrist.nim`   | deterministic Zobrist key tables                                 |
 | `board.nim`     | `Board`: rules, movegen, history, FEN/EPD/SAN/UCI/pack, game end |
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
@@ -220,7 +232,7 @@ Zobrist hash.
   `FileIndex`/`RankIndex` are `0..7`. Python-chess's booleans differ (`WHITE =
   True`), so never assume raw ordinals match.
 - **`Status` is a set.** `set[Status]`; empty is valid, so there is no
-  `Valid` member. Never emitted: `Status.Variant` (variants are out of scope).
+  `Valid` member.
 - **Captures and quiets partition move generation.** Use
   `generateLegalCaptures`/`generateLegalQuietMoves` (or the pseudo-legal
   variants) instead of filtering `isCapture` over all moves. The quiet mask
@@ -230,10 +242,10 @@ Zobrist hash.
   prove contracts for distinct types. Its operators are templates, because
   functions made perft about 5% slower.
 - **Absence is `Option`.** Use `Option[T]` for values that may not exist.
-- **Recoverable errors are `Result`.** Parsing user input (`setFen`,
+- **Recoverable errors are `Result`.** Parsing user input (`fromBoardFen`,
   `parseUci`, `parseSan`, `setEpd`, `pack`, `unpack`, ...) returns
-  `Result[..., string]`. Exceptions/defects are reserved for programmer
-  errors and failed assertions.
+  `Result[..., string]`. An argument that is simply out of range is a
+  programmer error, so state it with `{.requires.}`.
 - **Naming/style.** camelCase identifiers. Doc comments use single backticks.
   Use `{.inline.}` only where a benchmark shows that it helps. Do not explicitly
   mention python-chess in module documentation unless there are large deviations
@@ -345,10 +357,6 @@ Not done / planned:
 
 - Syzygy tablebases.
 - A strong engine (search/eval/TT/time management) and asynchronous UCI.
-- Other Lichess variants (Crazyhouse, Three-check, Antichess, Atomic, Horde,
-  Racing Kings, King of the Hill). Standard chess remains the priority;
-  drops are syntactically representable in `Move` but rejected by standard
-  `Board` rules today.
 
 Known caveats:
 
@@ -356,8 +364,6 @@ Known caveats:
   suitable per search node. A search should keep its own Zobrist key stack.
 - `outcome`/claim checks can be slow because of repetition detection.
 - `pack` accepts variants 2/3 on unpack but never emits them.
-- The repo is standard-chess oriented; `status` never returns
-  `Status.Variant`.
 - PGN has no visitor/`accept` infrastructure, exporter classes, arrows
   (`[%csl]`/`[%cal]`), or streaming `readHeaders`/`skipGame`. `readGame`
   parses the input string and returns its first game.

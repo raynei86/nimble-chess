@@ -1,8 +1,11 @@
 ## A board holding the positions of pieces, without game state or rules.
 
-import std/options
+import std/[options, result, strutils]
 import ./[piece, bitboard]
-export piece, bitboard
+export piece, bitboard, result
+
+const startingBoardFen* = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+  ## The board part of the FEN for the standard starting position.
 
 type
   BaseBoard* = object
@@ -16,8 +19,6 @@ type
       ## The pieces of each color.
     occupied*: Bitboard
       ## All pieces.
-    promoted*: Bitboard
-      ## The pieces that were promoted from pawns.
 
 # Shorthands for reading. To replace a bitboard, assign to `byType` instead.
 
@@ -170,18 +171,14 @@ func removePieceAt*(board: var BaseBoard,
     board.byType[result.get.pieceType].excl(square)
     board.byColor[result.get.color].excl(square)
     board.occupied.excl(square)
-    board.promoted.excl(square)
 
-func setPieceAt*(board: var BaseBoard, square: Square, piece: Piece,
-                 promoted = false) =
+func setPieceAt*(board: var BaseBoard, square: Square, piece: Piece) =
   ## Puts a piece on a square, replacing any existing piece.
   board.removePieceAt(square)
 
   board.byType[piece.pieceType].incl(square)
   board.byColor[piece.color].incl(square)
   board.occupied.incl(square)
-  if promoted:
-    board.promoted.incl(square)
 
 iterator pieceMap*(board: BaseBoard, mask = bbAll): (Square, Piece) =
   ## Yields the pieces in a mask with their squares, from highest to lowest.
@@ -193,6 +190,62 @@ func setPieceMap*(board: var BaseBoard, pieces: openArray[(Square, Piece)]) =
   board = BaseBoard()
   for (square, piece) in pieces:
     board.setPieceAt(square, piece)
+
+func boardFen*(board: BaseBoard): string =
+  ## Gets the board part of a FEN.
+  result = ""
+  var emptySquares = 0
+  for square in squaresMirrored:
+    let piece = board.pieceAt(square)
+    if piece.isNone:
+      inc emptySquares
+
+    if emptySquares > 0 and (piece.isSome or square.file == FileH):
+      result.add($emptySquares)
+      emptySquares = 0
+
+    if piece.isSome:
+      result.add(piece.get.symbol)
+
+    if square.file == FileH and square != Square.H1:
+      result.add('/')
+
+func fromBoardFen*(_: typedesc[BaseBoard],
+                   fen: string): Result[BaseBoard, string] =
+  ## Creates a board from the board part of a FEN.
+  let fen = fen.strip()
+  if ' ' in fen:
+    return err("expected position part of fen, got multiple parts: " & fen)
+
+  let rows = fen.split('/')
+  if rows.len != 8:
+    return err("expected 8 rows in position part of fen: " & fen)
+
+  var board = BaseBoard()
+  for i in 0 ..< 8:
+    let rank = RankIndex.fromIndex(7 - i)
+    var file = 0
+    var previous = '/'
+
+    for c in rows[i]:
+      let piece = Piece.fromSymbol(c)
+      if piece.isSome:
+        # A row that is too long is reported once it has been read.
+        if file < 8:
+          board.setPieceAt(square(FileIndex.fromIndex(file), rank), piece.get)
+        inc file
+      elif c in {'1'..'8'}:
+        if previous in {'1'..'8'}:
+          return err("two subsequent digits in position part of fen: " & fen)
+        file += ord(c) - ord('0')
+      else:
+        return err("invalid character in position part of fen: " & fen)
+      previous = c
+
+    if file != 8:
+      return err("expected 8 columns per row in position part of fen: " & fen)
+
+  return ok(board)
 
 func `$`*(board: BaseBoard): string =
   ## Renders the board with piece symbols.
@@ -253,7 +306,6 @@ func transform*(board: BaseBoard,
   for color in Color:
     result.byColor[color] = apply(board.byColor[color])
   result.occupied = apply(board.occupied)
-  result.promoted = apply(board.promoted)
 
 func mirror*(board: BaseBoard): BaseBoard =
   ## Flips the board vertically and swaps the colors of the pieces.
