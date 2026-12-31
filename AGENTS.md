@@ -48,13 +48,17 @@ this file still describes the Nim 2 version until a module is rewritten.
   from that same module. Call `bb.contains(square)` there.
 - `static:` blocks are not supported. To check something at compile time, write
   `when not condition: {.error: "message".}` instead.
+- The compiler rejects a call that may pass the same variable twice, such as
+  `swap(a[0], a[1])`. Copy the values instead.
+- A sequence of named tuples cannot be passed as one of unnamed tuples.
 - `echo` ignores a custom `$` for an enum. Use `square.name` instead.
 - Use `private/bits.nim` for bit scans. `std/bitops` uses loops, which are only
   fast if the C compiler recognizes them.
 - `tests/tzobristkeys.nim` tests the keys only. `tests/tzobrist.nim` needs
   `Board`, so merge the two when `board.nim` is rewritten.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`. The FEN and Chess960 functions
+  of `BaseBoard` are still missing. The Nim 2 version is on `master`.
 
 API changes from the Nim 2 version:
 
@@ -80,6 +84,12 @@ API changes from the Nim 2 version:
 - `zobristKeys.pieces`, `.blackToMove`, `.castling` and `.epFile` replace
   `zobristPieceKeys`, `zobristTurnKey`, `zobristCastlingKeys` and
   `zobristEpKeys`.
+- `BaseBoard` stores its pieces in `byType` and `byColor`, which replaces
+  `occupiedCo`. `board.pawns`, `board.kings` and so on can still be read.
+- `pieces`, `attacks`, `attackers` and `pin` return a `Bitboard`, and replace
+  the functions ending in `Mask`.
+- `resetBoard`, `clearBoard`, `applyTransform` and `applyMirror` are gone from
+  `BaseBoard`. Assign a new board instead, such as `board = board.mirror`.
 
 ## Quick start
 
@@ -238,8 +248,8 @@ Zobrist hash.
 - **Operator precedence.** In Nim, `==` binds tighter than `and`/`or`.
   Parenthesize bitboard comparisons, e.g.
   `(between(a, b) and mask) == square`.
-- **`func` cannot call through proc pointers.** `transform`/`mirror` and their
-  applicators are `proc`s.
+- **`func` can only call a proc parameter without side effects.** Its type needs
+  the `noSideEffect` pragma, as in `transform`.
 - **Undo stack.** `pop()`/`peek()` raise `IndexDefect` on an empty stack.
   `removePieceAt` is `{.discardable.}`.
 
