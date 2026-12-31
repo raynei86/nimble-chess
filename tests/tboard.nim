@@ -1,489 +1,288 @@
-import std/[options, sequtils, unittest]
-import nimblechess
+import std/[options, sequtils]
+import nimblechess/[board, zobrist]
+import ./minitest
 
-func perft(board: var Board, depth: int): uint64 =
-  ## Counts legal move sequences of the given depth.
-  if depth == 0:
-    return 1
-  var nodes: uint64 = 0
-  # Inline iterators take the board by value, so it is safe to push and pop
-  # moves while iterating over its moves.
-  for move in board.generateLegalMoves():
-    board.push(move)
-    nodes += perft(board, depth - 1)
-    discard board.pop()
-  nodes
+const
+  whiteKing = Piece(pieceType: King, color: White)
+  whiteRook = Piece(pieceType: Rook, color: White)
+  whitePawn = Piece(pieceType: Pawn, color: White)
+  blackPawn = Piece(pieceType: Pawn, color: Black)
+
+proc boardWith(fen: string): Board =
+  ## Creates a board with white to move and all castling rights.
+  result = Board()
+  result.base = valueOf(BaseBoard.fromBoardFen(fen))
+  result.castlingRights = allCastlingRights
 
 suite "Board":
-  test "default position":
+  test "starting position":
     let board = initBoard()
-    check board.pieceAt(Square.B1) == Piece.fromSymbol("N")
-    check board.fen == startingFen
-    check board.boardFen == startingBoardFen
-    check board.turn == Color.White
-    check board.ply == 0
-    check board.pieceCount == 32
+    check board.base == initBaseBoard()
+    check board.turn == White
+    check board.castlingRights == allCastlingRights
+    check board.epSquare.isNone
     check board.halfmoveClock == 0
     check board.fullmoveNumber == 1
-    check board.castlingRights == bbCorners
-    check board.epSquare.isNone
-    check board.moveStack.len == 0
-    check len(toSeq(board.legalMoves)) == 20
-    check len(toSeq(board.pseudoLegalMoves)) == 20
+    check board.ply == 0
 
   test "empty board":
-    var board = initBoard()
-    board.clear()
-    check board.fen == "8/8/8/8/8/8/8/8 w - - 0 1"
-    check board.castlingRights == bbEmpty
-    check board.pieceCount == 0
-    check board.moveStack.len == 0
-
-  test "reset and ply":
-    var board = initBoard()
-    for uci in ["d2d4", "d7d5", "g1f3"]:
-      board.push(Move.fromUci(uci).get)
-    check board.ply == 3
-    check board.moveStack.len == 3
-    check board.fen == "rnbqkbnr/ppp1pppp/8/3p4/3P4/5N2/PPP1PPPP/RNBQKB1R b KQkq - 1 2"
-    board.clearStack()
-    check board.ply == 3
-    board.reset()
-    check board.fen == startingFen
+    let board = Board()
+    check board.base == BaseBoard()
+    check board.turn == White
+    check board.castlingRights == {}
+    check board.epSquare.isNone
+    check board.halfmoveClock == 0
+    check board.fullmoveNumber == 1
     check board.ply == 0
 
-  test "move making":
+  test "game state":
     var board = initBoard()
-    let move = Move.fromUci("e2e4").get
-    board.push(move)
-    check board.peek == move
-    check board.moveStack.len == 1
+    board.turn = Black
+    board.castlingRights = {WhiteKingside, BlackQueenside}
+    board.epSquare = some(Square.E3)
+    board.halfmoveClock = 3
+    board.fullmoveNumber = 12
+    check board.turn == Black
+    check board.castlingRights == {WhiteKingside, BlackQueenside}
     check board.epSquare == some(Square.E3)
-    check board.fen == "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
-    check board.pop == move
-    check board.fen == startingFen
+    check board.halfmoveClock == 3
+    check board.fullmoveNumber == 12
+    check board.ply == 23
+    check board.base == initBaseBoard()
 
-  test "value semantics":
+    board.turn = White
+    check board.ply == 22
+
+  test "changing the pieces":
+    var board = initBoard()
+    check board.removePieceAt(Square.E2) == some(whitePawn)
+    check board.removePieceAt(Square.E2).isNone
+    board.setPieceAt(Square.E4, whitePawn)
+    check board.boardFen == "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"
+    board.setPieceAt(Square.E8, whiteKing)
+    check board.boardFen == "rnbqKbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR"
+    check board.castlingRights == allCastlingRights
+
+    board.setPieceMap([(Square.A1, whiteRook), (Square.H7, blackPawn)])
+    check board.boardFen == "8/7p/8/8/8/8/8/R7"
+
+    board.base = initBaseBoard()
+    check board.base == initBaseBoard()
+
+  test "boards are copied":
     var board = initBoard()
     let copy = board
-    board.push(Move.fromUci("e2e4").get)
-    check copy.fen == startingFen
-    check copy.moveStack.len == 0
+    board.removePieceAt(Square.E2)
+    board.turn = Black
+    check copy.base == initBaseBoard()
+    check copy.turn == White
 
-  test "fen roundtrip":
-    for fen in [
-      startingFen,
-      "8/8/8/8/8/8/8/8 w - - 0 1",
-      "8/8/8/8/8/8/8/8 b - - 100 432",
-      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-      "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
-      "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 1",
-      "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
-      "k6K/8/8/pppppppp/8/8/8/QqQq4 w - - 0 1",
+  test "reading the pieces":
+    # The board has pins, attacks through other pieces and a missing king.
+    for fen in ["r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R",
+                "4r3/8/b7/1P2N3/8/3n4/4K2q/8"]:
+      let board = boardWith(fen)
+      let base = board.base
+      check board.byType == base.byType
+      check board.byColor == base.byColor
+      check board.occupied == base.occupied
+      check board.pawns == base.pawns
+      check board.knights == base.knights
+      check board.bishops == base.bishops
+      check board.rooks == base.rooks
+      check board.queens == base.queens
+      check board.kings == base.kings
+      check board.pieceCount == base.pieceCount
+      check toSeq(board.pieceMap) == toSeq(base.pieceMap)
+      check toSeq(board.pieceMap(bbRank5)) == toSeq(base.pieceMap(bbRank5))
+      check board.boardFen == fen
+      check $board == $base
+      check board.unicode == base.unicode
+      check board.unicode(invertColor = true) ==
+        base.unicode(invertColor = true)
+      check board.unicode(borders = true, emptySquare = ".",
+        orientation = Black) == base.unicode(borders = true, emptySquare = ".",
+        orientation = Black)
+
+      for square in Square:
+        check board.pieceTypeAt(square) == base.pieceTypeAt(square)
+        check board.colorAt(square) == base.colorAt(square)
+        check board.pieceAt(square) == base.pieceAt(square)
+        check board.attacks(square) == base.attacks(square)
+
+      for color in Color:
+        check board.king(color) == base.king(color)
+        for pieceType in PieceType:
+          check board.pieces(pieceType, color) == base.pieces(pieceType, color)
+        for square in Square:
+          check board.attackers(color, square) == base.attackers(color, square)
+          check board.attackers(color, square, bbEmpty) ==
+            base.attackers(color, square, bbEmpty)
+          check board.isAttackedBy(color, square) ==
+            base.isAttackedBy(color, square)
+          check board.isAttackedBy(color, square, bbEmpty) ==
+            base.isAttackedBy(color, square, bbEmpty)
+          check board.pin(color, square) == base.pin(color, square)
+          check board.isPinned(color, square) == base.isPinned(color, square)
+
+suite "Castling rights":
+  test "possible rights":
+    let none: set[CastlingRight] = {}
+    for (fen, rights) in [
+      ("r3k2r/8/8/8/8/8/8/R3K2R", allCastlingRights),
+      ("4k3/8/8/8/8/8/8/4K3", none),
+      # A missing rook, or one of the wrong color.
+      ("r3k3/8/8/8/8/8/8/4K2R", {WhiteKingside, BlackQueenside}),
+      ("R3k2r/8/8/8/8/8/8/R3K2r", {WhiteQueenside, BlackKingside}),
+      ("r3k1r1/8/8/8/8/8/8/1R2K2R", {WhiteKingside, BlackQueenside}),
+      # A king that has moved, is missing or is not alone.
+      ("r3k2r/8/8/8/8/8/8/R2K3R", {BlackKingside, BlackQueenside}),
+      ("r4k1r/8/8/8/8/8/8/R3K2R", {WhiteKingside, WhiteQueenside}),
+      ("r6r/8/8/8/8/8/8/R3K2R", {WhiteKingside, WhiteQueenside}),
+      ("r3k2r/8/8/8/8/8/K7/R3K2R", {BlackKingside, BlackQueenside}),
+      ("r3K2r/8/8/8/8/8/8/R3k2R", none),
     ]:
-      let board = Board.fromFen(fen)
-      check board.isOk
-      check board.get.fen == fen
+      let board = boardWith(fen)
+      check board.castlingRights == allCastlingRights
+      check board.cleanCastlingRights == rights
+      check board.hasKingsideCastlingRights(White) == (WhiteKingside in rights)
+      check board.hasQueensideCastlingRights(White) ==
+        (WhiteQueenside in rights)
+      check board.hasKingsideCastlingRights(Black) == (BlackKingside in rights)
+      check board.hasQueensideCastlingRights(Black) ==
+        (BlackQueenside in rights)
+      check board.hasCastlingRights(White) ==
+        (WhiteKingside in rights or WhiteQueenside in rights)
+      check board.hasCastlingRights(Black) ==
+        (BlackKingside in rights or BlackQueenside in rights)
 
-    check Board.fromFen("8/8/8/8/8/8/8/8 b - - 0 0").get.fen ==
-      "8/8/8/8/8/8/8/8 b - - 0 1"
+  test "only rights that were set":
+    var board = initBoard()
+    for right in CastlingRight:
+      board.castlingRights = {right}
+      check board.cleanCastlingRights == {right}
+    board.castlingRights = {}
+    check board.cleanCastlingRights == {}
 
-  test "invalid fens":
-    for fen in [
-      "",
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQKQ - 0 1",
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - z3 0 1",
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - -1 1",
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 -1",
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1 extra",
+suite "Zobrist hash":
+  # Stored hashes become useless if this value changes.
+  test "fixed values":
+    check initBoard().zobrist == 0x99F0_FC22_721D_367D'u64
+    check Board().zobrist == 0'u64
+
+  test "every change updates the hash":
+    var board = initBoard()
+    var hashes = @[board.zobrist]
+
+    template checkChanged() =
+      check board.zobrist == board.computeZobrist
+      check board.zobrist notin hashes
+      hashes.add(board.zobrist)
+
+    board.turn = Black
+    checkChanged()
+    board.castlingRights = {WhiteKingside, BlackQueenside}
+    checkChanged()
+    board.removePieceAt(Square.E2)
+    checkChanged()
+    board.setPieceAt(Square.E4, whitePawn)
+    checkChanged()
+    board.setPieceAt(Square.D4, blackPawn)
+    checkChanged()
+    board.epSquare = some(Square.E3)
+    checkChanged()
+    board.setPieceMap([(Square.A1, whiteRook)])
+    checkChanged()
+    board.base = BaseBoard()
+    checkChanged()
+
+  test "the hash depends on the position only":
+    var board = initBoard()
+    board.turn = Black
+    board.castlingRights = {}
+    board.removePieceAt(Square.A1)
+    board.halfmoveClock = 7
+    board.fullmoveNumber = 9
+    check board.zobrist != initBoard().zobrist
+
+    board.setPieceAt(Square.A1, whiteRook)
+    board.castlingRights = allCastlingRights
+    board.turn = White
+    check board.zobrist == initBoard().zobrist
+
+  test "castling rights count as they were set":
+    var board = Board()
+    for (right, square) in [
+      (WhiteKingside, Square.H1),
+      (WhiteQueenside, Square.A1),
+      (BlackKingside, Square.H8),
+      (BlackQueenside, Square.A8),
     ]:
-      check Board.fromFen(fen).isErr
+      board.castlingRights = {right}
+      check board.cleanCastlingRights == {}
+      check board.zobrist == zobristKeys.castling[square]
 
-  test "castling":
-    var board = Board.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 1 1").get
+  test "en passant square":
+    proc hashChange(fen: string, turn: Color, epSquare: Square): uint64 =
+      var board = boardWith(fen)
+      board.turn = turn
+      let before = board.zobrist
+      board.epSquare = some(epSquare)
+      before xor board.zobrist
 
-    # White castles short.
-    let short = Move.fromUci("e1g1").get
-    check isLegal(board, short)
-    check isCastling(board, short)
-    check isKingsideCastling(board, short)
-    board.push(short)
-    check board.pieceAt(Square.G1) == Piece.fromSymbol("K")
-    check board.pieceAt(Square.F1) == Piece.fromSymbol("R")
+    # Only a square that a pawn of the color to move attacks counts.
+    check hashChange("8/8/8/3pP3/8/8/8/8", White, Square.D6) ==
+      zobristKeys.epFile[FileD]
+    check hashChange("8/8/8/8/3pP3/8/8/8", Black, Square.E3) ==
+      zobristKeys.epFile[FileE]
+    check hashChange("8/8/8/3pN3/8/8/8/8", White, Square.D6) == 0'u64
+    check hashChange("8/8/8/3p1P2/8/8/8/8", White, Square.D6) == 0'u64
+    check hashChange("8/8/8/3pp3/8/8/8/8", White, Square.D6) == 0'u64
+    check hashChange("8/8/3n4/3pP3/8/8/8/8", White, Square.D6) == 0'u64
 
-    # Black castles long.
-    let long = Move.fromUci("e8c8").get
-    check isLegal(board, long)
-    check isQueensideCastling(board, long)
-    board.push(long)
-    check board.fen == "2kr3r/8/8/8/8/8/8/R4RK1 w - - 3 2"
+suite "Board transformations":
+  test "mirror":
+    var board = boardWith(
+      "r1bq1r2/pp2n3/4N2k/3pPppP/1b1n2Q1/2N5/PP3PP1/R1B1K2R")
+    board.castlingRights = {WhiteKingside, WhiteQueenside}
+    board.epSquare = some(Square.G6)
+    board.halfmoveClock = 4
+    board.fullmoveNumber = 15
 
-    # Undo both castling moves.
-    discard board.pop()
-    discard board.pop()
-    check board.fen == "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 1 1"
+    let mirrored = board.mirror
+    check mirrored.boardFen ==
+      "r1b1k2r/pp3pp1/2n5/1B1N2q1/3PpPPp/4n2K/PP2N3/R1BQ1R2"
+    check mirrored.turn == Black
+    check mirrored.castlingRights == {BlackKingside, BlackQueenside}
+    check mirrored.epSquare == some(Square.G3)
+    check mirrored.halfmoveClock == 4
+    check mirrored.fullmoveNumber == 15
+    check mirrored.zobrist == mirrored.computeZobrist
 
-    # White castles long.
-    board.push(Move.fromUci("e1c1").get)
-    # Black castles short.
-    board.push(Move.fromUci("e8g8").get)
-    check board.fen == "r4rk1/8/8/8/8/8/8/2KR3R w - - 3 2"
+    check mirrored.mirror.base == board.base
+    check mirrored.mirror.turn == White
+    check mirrored.mirror.zobrist == board.zobrist
 
-    discard board.pop()
-    discard board.pop()
-    check board.fen == "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 1 1"
+  test "transform":
+    var board = boardWith("r3k2r/8/8/8/3pP3/8/8/R3K2R")
+    board.turn = Black
+    board.castlingRights = {WhiteKingside, BlackQueenside}
+    board.epSquare = some(Square.E3)
 
-  test "castling rights":
-    let board = initBoard()
-    check board.hasCastlingRights(Color.White)
-    check board.hasKingsideCastlingRights(Color.White)
-    check board.hasQueensideCastlingRights(Color.Black)
-    check board.castlingXfen == "KQkq"
-    check board.castlingShredderFen == "HAha"
-    check not board.hasChess960CastlingRights
+    let vertical = board.transform(flipVertical)
+    check vertical.boardFen == "R3K2R/8/8/3pP3/8/8/8/r3k2r"
+    check vertical.turn == Black
+    check vertical.castlingRights == {WhiteQueenside, BlackKingside}
+    check vertical.epSquare == some(Square.E6)
+    check vertical.zobrist == vertical.computeZobrist
 
-    let board2 = Board.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").get
-    check board2.cleanCastlingRights == bbCorners
-    check board2.castlingXfen == "KQkq"
+    let horizontal = board.transform(flipHorizontal)
+    check horizontal.boardFen == "r2k3r/8/8/8/3Pp3/8/8/R2K3R"
+    check horizontal.castlingRights == {WhiteQueenside, BlackKingside}
+    check horizontal.epSquare == some(Square.D3)
 
-    var board3 = Board.fromFen("k6K/8/8/pppppppp/8/8/8/QqQq4").get
-    check board3.cleanCastlingRights == bbEmpty
-    check board3.fen == "k6K/8/8/pppppppp/8/8/8/QqQq4 w - - 0 1"
-
-    var board4 = Board.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").get
-    check board4.setCastlingFen("HAha").isOk
-    check board4.castlingShredderFen == "HAha"
-    check board4.castlingXfen == "KQkq"
-    check not board4.hasChess960CastlingRights
-    check Board.fromChess960Pos(909).get.hasChess960CastlingRights
-
-  test "find move":
-    let board = Board.fromFen("4k3/1P6/8/8/8/8/3P4/4K2R w K - 0 1").get
-
-    check board.findMove(Square.D2, Square.D4) == some(Move.fromUci("d2d4").get)
-    check board.findMove(Square.B7, Square.B8) == some(Move.fromUci("b7b8q").get)
-    check board.findMove(Square.B7, Square.B8, some(PieceType.Knight)) ==
-      some(Move.fromUci("b7b8n").get)
-    check board.findMove(Square.D2, Square.D8).isNone
-    check board.findMove(Square.E1, Square.A1).isNone
-
-    check board.findMove(Square.E1, Square.G1) == some(Move.fromUci("e1g1").get)
-    check board.findMove(Square.E1, Square.H1) == some(Move.fromUci("e1g1").get)
-
-    var chess960 = board
-    chess960.chess960 = true
-    check chess960.findMove(Square.E1, Square.H1) == some(Move.fromUci("e1h1").get)
-
-  test "move info":
-    var board = Board.fromFen(
-      "r1bqkb1r/p3np2/2n1p2p/1p4pP/2pP4/4PQ1N/1P2BPP1/RNB1K2R w KQkq g6 0 11").get
-    let capture = Move.fromUci("h5g6").get
-    check board.isPseudoLegal(capture)
-    check isLegal(board, capture)
-    check board.isCapture(capture)
-    check board.isEnPassant(capture)
-    check not isCastling(board, capture)
-    check board.isZeroing(capture)
-    check board.isIrreversible(capture)
-
-    let castle = Move.fromUci("e1g1").get
-    check isLegal(board, castle)
-    check not board.isCapture(castle)
-    check not board.isZeroing(castle)
-
-  test "gives check":
-    let board = initBoard()
-    let b2 = Board.fromFen("4k3/8/8/8/8/8/4p3/4R2K w - - 0 1").get
-    check b2.givesCheck(Move.fromUci("e1e2").get)
-    check not b2.givesCheck(Move.fromUci("h1h2").get)
-    check board.fen == startingFen
-
-  test "pseudo legality samples":
-    let sampleMoves = [
-      Move(fromSquare: Square.A2, toSquare: Square.A4),
-      Move(fromSquare: Square.C1, toSquare: Square.E3),
-      Move(fromSquare: Square.G8, toSquare: Square.F6),
-      Move(fromSquare: Square.D7, toSquare: Square.D8,
-           promotion: some(PieceType.Queen)),
-      Move(fromSquare: Square.E5, toSquare: Square.E4),
-    ]
-    let sampleFens = [
-      startingFen,
-      "rnbqkbnr/pp1ppppp/2p5/8/6P1/2P5/PP1PPP1P/RNBQKBNR b KQkq - 0 1",
-      "rnb1kbnr/ppq1pppp/2pp4/8/6P1/2P5/PP1PPPBP/RNBQK1NR w KQkq - 0 1",
-      "rn2kbnr/p1q1ppp1/1ppp3p/8/4B1b1/2P4P/PPQPPP2/RNB1K1NR w KQkq - 0 1",
-      "rnkq1bnr/p3ppp1/1ppp3p/3B4/6b1/2PQ3P/PP1PPP2/RNB1K1NR w KQ - 0 1",
-      "rn1q1bnr/3kppp1/2pp3p/pp6/1P2b3/2PQ1N1P/P2PPPB1/RNB1K2R w KQ - 0 1",
-      "rnkq1bnr/4pp2/2pQ2pp/pp6/1P5N/2P4P/P2PPP2/RNB1KB1b w Q - 0 1",
-      "rn3b1r/1kq1p3/2pQ1npp/Pp6/4b3/2PPP2P/P4P2/RNB1KB2 w Q - 0 1",
-      "r4br1/8/k1p2npp/Ppn1p3/P7/2PPP1qP/4bPQ1/RNB1KB2 w Q - 0 1",
-      "rnbqk1nr/p2p3p/1p5b/2pPppp1/8/P7/1PPQPPPP/RNB1KBNR w KQkq c6 0 1",
-      "rnb1k2r/pp1p1p1p/1q1P4/2pnpPp1/6P1/2N5/PP1BP2P/R2QKBNR w KQkq e6 0 1",
-      "1n4kr/2B4p/2nb2b1/ppp5/P1PpP3/3P4/5K2/1N1R4 b - c3 0 1",
-      "r2n3r/1bNk2pp/6P1/pP3p2/3pPqnP/1P1P1p1R/2P3B1/Q1B1bKN1 b - e3 0 1",
-    ]
-    for fen in sampleFens:
-      let board = Board.fromFen(fen).get
-      for move in board.generatePseudoLegalMoves():
-        check board.isPseudoLegal(move)
-      for move in sampleMoves:
-        var generated = false
-        for candidate in board.generatePseudoLegalMoves():
-          if candidate == move:
-            generated = true
-            break
-        check board.isPseudoLegal(move) == generated
-
-  test "en passant legality":
-    var board = Board.fromFen(
-      "rnbqkbnr/pppppp2/7p/6pP/8/8/PPPPPPP1/RNBQKBNR w KQkq g6 0 3").get
-    let move = Move.fromUci("h5g6").get
-    check isLegal(board, move)
-    board.push(Move.fromUci("g1f3").get)
-    check not isLegal(board, move)
-
-    var other = Board.fromFen(
-      "rnbqkbnr/pp1ppppp/8/8/2pP4/2P2N2/PP2PPPP/RNBQKB1R b KQkq d3 0 3").get
-    let otherMove = Move.fromUci("c4d3").get
-    check isLegal(other, otherMove)
-    other.push(Move.fromUci("d8c7").get)
-    check not isLegal(other, otherMove)
-
-  test "skewered en passant":
-    # Horizontal pin. Non-evasion.
-    let horizontal = Board.fromFen("8/8/8/r2Pp2K/8/8/4k3/8 w - e6 0 1").get
-    let hm = Move.fromUci("d5e6").get
-    check horizontal.isPseudoLegal(hm)
-    check not isLegal(horizontal, hm)
-
-    # Diagonal attack uncovered. Evasion attempt.
-    let evasion = Board.fromFen("8/8/8/5k2/4Pp2/8/2B5/4K3 b - e3 0 1").get
-    let em = Move.fromUci("f4e3").get
-    check evasion.isPseudoLegal(em)
-    check not isLegal(evasion, em)
-
-    # File pin.
-    let filePinned = Board.fromFen("8/5K2/8/3k4/3pP3/8/8/3R4 b - e3 0 1").get
-    let fm = Move.fromUci("d4e3").get
-    check filePinned.isPseudoLegal(fm)
-    check not isLegal(filePinned, fm)
-
-  test "pins":
-    let board = Board.fromFen(
-      "rnb1k2r/ppp2ppp/5n2/3q4/1b1P4/2N5/PP3PPP/R1BQKBNR").get
-    check board.isPinned(Color.White, Square.C3)
-    check board.pin(Color.White, Square.C3).mask == 0x0000_0001_0204_0810'u64
-    check not board.isPinned(Color.Black, Square.F6)
-
-  test "null moves":
-    var board = initBoard()
-    let before = board.fen
-    board.push(Move.null)
-    check board.turn == Color.Black
-    check board.moveStack == @[Move.null]
-    check board.fen == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 1 1"
-    check board.pop == Move.null
-    check board.fen == before
-
-  test "stateful move generation":
-    # The iterator snapshots the board, so pushing and popping during
-    # iteration leaves the board consistent.
-    let fen = "rnbqkbnr/2pp1ppp/8/4p3/2BPP3/P1N2N2/PB3PPP/2RQ1RK1 b kq - 1 10"
-    var board = Board.fromFen(fen).get
-    for move in board.pseudoLegalMoves:
-      board.push(move)
-      for inner in board.pseudoLegalMoves:
-        board.push(inner)
-        discard board.pop()
-      discard board.pop()
-    check board.fen == fen
-    check board.pieceAt(Square.G1) == Piece.fromSymbol("K")
-    check board.pieceAt(Square.C1) == Piece.fromSymbol("R")
-
-  test "equality and mirror":
-    check initBoard() == initBoard()
-    var a = initBoard()
-    var b = initBoard()
-    a.push(Move.fromUci("d2d4").get)
-    b.push(Move.fromUci("d2d3").get)
-    check a != b
-
-    let board = Board.fromFen(
-      "r1bq1r2/pp2n3/4N2k/3pPppP/1b1n2Q1/2N5/PP3PP1/R1B1K2R w KQ g6 0 15").get
-    let mirrored = Board.fromFen(
-      "r1b1k2r/pp3pp1/2n5/1B1N2q1/3PpPPp/4n2K/PP2N3/R1BQ1R2 b kq g3 0 15").get
-    check board.mirror() == mirrored
-    var applied = board
-    applied.applyMirror()
-    check applied == mirrored
-
-  test "chess960":
-    let board = Board.fromChess960Pos(909).get
-    check board.chess960
-    check board.fen == "rkqbrnbn/pppppppp/8/8/8/8/PPPPPPPP/RKQBRNBN w KQkq - 0 1"
-
-    for scharnagl in 0..959:
-      let positioned = Board.fromChess960Pos(scharnagl).get
-      check positioned.chess960Pos() == some(scharnagl)
-
-  test "clear":
-    var board = initBoard()
-    for uci in ["e2e4", "e7e5"]:
-      board.push(Move.fromUci(uci).get)
-    board.clear()
-    check board.turn == Color.White
-    check board.fullmoveNumber == 1
-    check board.halfmoveClock == 0
-    check board.castlingRights == bbEmpty
-    check board.epSquare.isNone
-    check board.pieceAt(Square.E1).isNone
-    check board.pieceCount == 0
-    check board.moveStack.len == 0
-    check board.fen == "8/8/8/8/8/8/8/8 w - - 0 1"
-
-  test "is legal move":
-    let fen = "3k4/6P1/7P/8/K7/8/8/4R3 w - - 0 1"
-    let board = Board.fromFen(fen).get
-
-    check board.isLegal(Move.fromUci("e1g1").get)
-    check board.isLegal(Move.fromUci("g7g8r").get)
-    check not board.isLegal(Move.fromUci("a5b5q").get)
-    check not board.isLegal(Move.fromUci("h6h7n").get)
-
-    # Missing promotion.
-    check not board.isLegal(Move.fromUci("g7g8").get)
-
-    # Promote to pawn or king.
-    check not board.isLegal(Move.fromUci("g7g8p").get)
-    check not board.isPseudoLegal(Move.fromUci("g7g8p").get)
-    check not board.isLegal(Move.fromUci("g7g8k").get)
-    check not board.isPseudoLegal(Move.fromUci("g7g8k").get)
-
-    check board.fen == fen
-
-  test "promoted comparison":
-    var board = initBoard()
-    check board.setFen("5R2/3P4/8/8/7r/7r/7k/K7 w - - 0 1").isOk
-    check board.pushSan("d8=R").isOk
-    let same = Board.fromFen(board.fen).get
-    check board == same
-
-  test "multiple kings":
-    let kings = Board.fromFen("KKKK1kkk/8/8/8/8/8/8/8 w - - 0 1").get
-    check kings.king(Color.White).isNone
-
-    for fen in [
-      "7r/8/8/8/8/8/8/K6K w - - 0 1",
-      "r7/8/8/8/8/8/8/K6K w - - 0 1",
-      "r6r/8/8/8/8/8/8/K6K w - - 0 1",
-    ]:
-      let board = Board.fromFen(fen).get
-      check board.isCheck
-      let legal = toSeq(board.generateLegalMoves())
-      for move in board.generatePseudoLegalMoves():
-        check board.isLegal(move) == (move in legal)
-      var pushed = board
-      for move in legal:
-        pushed.push(move)
-        var attacked = false
-        for king in scanForward(pushed.kings and
-            pushed.occupiedCo[opponent(pushed.turn)]):
-          if pushed.isAttackedBy(pushed.turn, king):
-            attacked = true
-        check not attacked
-        discard pushed.pop()
-
-    # Pins to multiple kings.
-    let pinned = Board.fromFen("8/6b1/8/8/K2R3r/8/8/K7 w - - 0 1").get
-    check pinned.pinMask(Color.White, Square.D4) == bbD4
-    check toSeq(pinned.generateLegalMoves(bbD4)).len == 0
-
-    var removed = pinned
-    discard removed.removePieceAt(Square.G7)
-    check removed.pinMask(Color.White, Square.D4) == bbRank4
-    check toSeq(removed.generateLegalMoves(bbD4)).len == 6
-
-    # Checks to both kings cannot be answered at once.
-    let checkmate = Board.fromFen("r6r/8/8/8/8/8/8/K6K w - - 0 1").get
-    check checkmate.isCheckmate
-
-  test "quiet and capture partition":
-    let positions = [
-      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-      "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
-      "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3",
-      "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
-      "n3k3/P7/8/8/8/8/8/4K3 w - - 0 1",
-      "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1",
-      "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3",
-      "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-    ]
-
-    for fen in positions:
-      let board = Board.fromFen(fen).get
-      let legal = toSeq(board.generateLegalMoves())
-      let captures = toSeq(board.generateLegalCaptures())
-      let quiets = toSeq(board.generateLegalQuietMoves())
-
-      check captures.len + quiets.len == legal.len
-      for move in captures:
-        check board.isCapture(move)
-        check move notin quiets
-      for move in quiets:
-        check not board.isCapture(move)
-        check move notin captures
-      for move in legal:
-        check (move in captures) xor (move in quiets)
-
-      let pseudo = toSeq(board.generatePseudoLegalMoves())
-      let pseudoCaptures = toSeq(board.generatePseudoLegalCaptures())
-      let pseudoQuiets = toSeq(board.generatePseudoLegalQuietMoves())
-
-      check pseudoCaptures.len + pseudoQuiets.len == pseudo.len
-      for move in pseudoCaptures:
-        check board.isCapture(move)
-        check move notin pseudoQuiets
-      for move in pseudoQuiets:
-        check not board.isCapture(move)
-        check move notin pseudoCaptures
-      for move in pseudo:
-        check (move in pseudoCaptures) xor (move in pseudoQuiets)
-
-    # Castling is a quiet move.
-    let castle = Board.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").get
-    let castleQuiets = toSeq(castle.generateLegalQuietMoves())
-    check Move.fromUci("e1g1").get in castleQuiets
-    check Move.fromUci("e1c1").get in castleQuiets
-
-    # En passant is a capture, not a quiet move.
-    let ep = Board.fromFen(
-      "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3").get
-    check Move.fromUci("e5d6").get in toSeq(ep.generateLegalCaptures())
-    check Move.fromUci("e5d6").get notin toSeq(ep.generateLegalQuietMoves())
-
-suite "Perft":
-  const positions = @[
-    ("startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-     @[1'u64, 20, 400, 8902, 197281]),
-    ("kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-     @[1'u64, 48, 2039, 97862]),
-    ("pos3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -",
-     @[1'u64, 14, 191, 2812, 43238]),
-    ("pos4", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
-     @[1'u64, 6, 264, 9467]),
-    ("pos4 mirrored", "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1",
-     @[1'u64, 6, 264, 9467]),
-    ("pos5", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
-     @[1'u64, 44, 1486, 62379]),
-    ("pos6", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - -",
-     @[1'u64, 46, 2079, 89890]),
-  ]
-
-  for (name, fen, expected) in positions:
-    test name:
-      var board = Board.fromFen(fen).get
-      let before = board.fen
-      for depth in 0..high(expected):
-        check perft(board, depth) == expected[depth]
-      check board.fen == before
+    # Squares that leave the board disappear.
+    let shifted = board.transform(shiftDown)
+    check shifted.castlingRights == {}
+    check shifted.epSquare == some(Square.E2)
+    check shifted.transform(shiftDown).transform(shiftDown).epSquare.isNone

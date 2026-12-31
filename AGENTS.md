@@ -66,8 +66,21 @@ this file still describes the Nim 2 version until a module is rewritten.
   fast if the C compiler recognizes them.
 - `tests/tzobristkeys.nim` tests the keys only. `tests/tzobrist.nim` needs
   `Board`, so merge the two when `board.nim` is rewritten.
+- A function that returns `lent T` does not protect the original. Assigning to
+  a part of the result compiles, and changes it. Return a copy instead.
+- `compiles` does not notice when a value that cannot be changed is passed to a
+  `var` parameter. Check that in a separate file.
+- A set of integers such as `{7, 9}` can only be tested with a small integer
+  type, not with an `int`.
+- `var board = initBoard()` does not compile at the top level of a file that
+  imports `board.nim`, because the module has the same name. It works inside a
+  procedure or a block. Exporting the module from another one does not help, so
+  solve this when `nimblechess.nim` is rewritten.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, and the state and setup in
+  `board.nim`. Moves, the end of the game, validity and notation are still
+  missing from `board.nim` and `tests/tboard.nim`. Look at `master` for the
+  Nim 2 versions.
 
 API changes from the Nim 2 version:
 
@@ -100,6 +113,18 @@ API changes from the Nim 2 version:
 - `resetBoard`, `clearBoard`, `applyTransform` and `applyMirror` are gone from
   `BaseBoard`. Assign a new board instead, such as `board = board.mirror`.
 - `setBoardFen` is gone from `BaseBoard` too. Use `BaseBoard.fromBoardFen`.
+- `Board()` is an empty board with white to move, and replaces
+  `initEmptyBoard`. `reset`, `clear`, `resetBoard`, `clearBoard`,
+  `applyTransform` and `applyMirror` are gone. Assign a new board instead, such
+  as `board = initBoard()`.
+- `board.base` gets the pieces as a `BaseBoard`. Assigning to it replaces
+  `setBoardFen`.
+- `board.castlingRights` is a `set[CastlingRight]` instead of a bitboard of rook
+  squares, such as `{WhiteKingside, BlackQueenside}`. `allCastlingRights`
+  replaces `bbCorners`.
+- Assigning to `turn`, `castlingRights`, `epSquare`, `halfmoveClock` or
+  `fullmoveNumber` keeps the hash correct. `board.pawns`, `board.occupied` and
+  so on can only be read.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
   `Termination` and the Chess960 functions are gone. A `~` in a FEN is an error.
 
@@ -221,12 +246,14 @@ Zobrist hash.
 
 ## Design decisions and invariants
 
-- **No `ref`, no inheritance.** `Board` is a flat value object. Copying a
-  board copies the position; the move stack and Zobrist cache travel with it.
+- **No `ref`, no inheritance.** `Board` is a value object. Copying a board
+  copies the position; the move stack and Zobrist cache travel with it.
 - **Two layers.** `BaseBoard` handles placement and attacks; `Board` adds
-  turn/castling/EP/counters/history/rules. `base(board)` and `setBase` convert
-  privately. Public `BaseBoard` APIs are delegated through the private
-  conversion in `Board`.
+  turn/castling/EP/counters/history/rules. Everything that a move changes is in
+  the private `Position` of a `Board`, which contains a `BaseBoard`. `Board`
+  passes the reading functions of `BaseBoard` on to it.
+- **The state of a `Board` is private.** Every function that sets up a position
+  ends with `finishSetup`, so the hash is always correct.
 - **Enums use explicit numeric values.** `Color.Black = 0`, `Color.White = 1`;
   `PieceType.Pawn = 1` through `King = 6`; `Square.A1 = 0` through `H8 = 63`;
   `FileIndex`/`RankIndex` are `0..7`. Python-chess's booleans differ (`WHITE =
@@ -288,8 +315,6 @@ Zobrist hash.
 - PGN headers are an `OrderedTable`; the writer emits the roster first, then
   other tags in insertion order. PGN parsing is deliberately tolerant and
   collects errors in `game.errors` instead of failing the whole input.
-- Mutating public bitboards directly (e.g. `board.pawns = ...`) bypasses the
-  cache; use the provided mutators.
 
 ## Format details worth remembering
 
