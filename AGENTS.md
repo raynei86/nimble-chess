@@ -73,8 +73,8 @@ finding with a small program before adding it.
   the position. That is as fast, and lets a loop push moves.
 - The compiler cannot prove anything about the length of a sequence, so `push`,
   `pop` and `peek` are checked at run time.
-- `tests/positions.nim` reads a FEN for the tests. Replace it with
-  `Board.fromFen` when that is rewritten.
+- Tests use `position(fen)` and `move(uci)` from `tests/positions.nim`, which
+  report an invalid FEN or move and end the program.
 - A function that returns `lent T` does not protect the original. Assigning to
   a part of the result compiles, and changes it. Return a copy instead.
 - `compiles` does not notice when a value that cannot be changed is passed to a
@@ -86,10 +86,14 @@ finding with a small program before adding it.
   procedure or a block. Exporting the module from another one does not help, but
   exporting its names does, as `board.nim` does for `outcome.nim`. Use this to
   solve the problem when `nimblechess.nim` is rewritten.
+- Notation gets its own modules, such as `fen.nim`, which only use what
+  `board.nim` exports. `initBoard(base, turn, ...)` creates any position and
+  computes its hash once.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, and `board.nim` except for
-  notation, such as FEN, SAN and EPD. Look at `master` for the Nim 2 version and
-  its tests.
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim` and `fen.nim`. The
+  rest of the notation is still missing: moves in UCI and SAN, EPD, and the
+  packed format. Look at `board.nim` on `master` for the Nim 2 version and its
+  tests.
 
 API changes from the Nim 2 version:
 
@@ -146,6 +150,14 @@ API changes from the Nim 2 version:
 - `isIntoCheck(move)` is gone. Use `not board.isLegal(move)`.
 - Pawns on the first rank cannot move two squares. That was only useful for a
   variant.
+- `startingFen`, `EnPassantMode`, `fen` and `Board.fromFen` are in `fen.nim`.
+  `setFen` is gone. Assign the new board instead.
+- `EnPassantMode.Always` replaces `Fen`, and `PseudoLegal` replaces `Xfen`.
+- `Board.fromFen` allows more than one space between the parts, and the castling
+  rights in any order. It rejects a repeated castling right, castling rights
+  with file letters such as `HAha`, and counters with anything but digits.
+- `castlingXfen`, `castlingShredderFen`, `shredderFen` and `setCastlingFen` are
+  gone. Assign to `board.castlingRights` instead.
 - `isRepetition`, `canClaimThreefoldRepetition` and `outcome` compare the
   positions on the move stack, instead of taking back all moves.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
@@ -189,7 +201,8 @@ Core library (`src/nimblechess/`):
 | `outcome.nim`   | `Termination`, `Outcome`                                         |
 | `baseboard.nim` | `BaseBoard`: placement, board FEN, attacks, pins                 |
 | `zobrist.nim`   | deterministic Zobrist key tables                                 |
-| `board.nim`     | `Board`: rules, movegen, history, FEN/EPD/SAN/UCI/pack, game end |
+| `board.nim`     | `Board`: rules, movegen, history, game end, validity             |
+| `fen.nim`       | reading and writing FEN                                          |
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
 | `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
 | `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
@@ -336,9 +349,8 @@ Zobrist hash.
 
 ## Format details worth remembering
 
-- `EnPassantMode.Legal` (default), `.Fen`, `.Xfen` control EP output in
-  `fen`/`epd`/`pack`.
-- `fen` hides promoted pieces by default; pass `promoted = true` to emit `~`.
+- `EnPassantMode.Legal` (default), `.PseudoLegal` and `.Always` control the en
+  passant square in `fen`, `epd` and `pack`.
 - `pack`/`unpack` use the Lichess binary FEN / nnue-pytorch format. `pack`
   returns a binary `string`. Unpack accepts variant bytes `0`, `2`, and `3`
   (standard) but pack only emits standard variant 0. Nibbles: `12` = pushed

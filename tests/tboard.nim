@@ -53,6 +53,25 @@ suite "Board":
     board.turn = White
     check board.ply == 22
 
+  test "creating a position":
+    var board = boardWith("r3k3/8/8/8/3Pp3/8/8/4K2R")
+    board.turn = Black
+    board.castlingRights = {WhiteKingside, BlackQueenside}
+    board.epSquare = some(Square.D3)
+    board.halfmoveClock = 12
+    board.fullmoveNumber = 34
+
+    let copy = initBoard(board.base, Black, {WhiteKingside, BlackQueenside},
+                         some(Square.D3), halfmoveClock = 12,
+                         fullmoveNumber = 34)
+    check copy == board
+    check copy.castlingRights == board.castlingRights
+    check copy.epSquare == board.epSquare
+    check copy.zobrist == board.zobrist
+
+    check initBoard(BaseBoard()) == Board()
+    check initBoard(initBaseBoard()).castlingRights == {}
+
   test "changing the pieces":
     var board = initBoard()
     check board.removePieceAt(Square.E2) == some(whitePawn)

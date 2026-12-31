@@ -323,12 +323,25 @@ func setPieceMap*(board: var Board, pieces: openArray[(Square, Piece)]) =
   board.position.base.setPieceMap(pieces)
   board.finishSetup()
 
+func initBoard*(base: BaseBoard, turn = White,
+                castlingRights: set[CastlingRight] = {},
+                epSquare = none[Square](), halfmoveClock = 0,
+                fullmoveNumber = 1): Board {.
+    requires: halfmoveClock >= 0 and fullmoveNumber >= 1.} =
+  ## Creates a board with the given position.
+  result = Board(position: Position(
+    base: base,
+    turn: turn,
+    castlingRights: castlingRights,
+    epSquare: epSquare,
+    halfmoveClock: halfmoveClock,
+    fullmoveNumber: fullmoveNumber,
+  ))
+  result.finishSetup()
+
 func initBoard*(): Board =
   ## Creates a board with the standard starting position.
-  result = Board()
-  result.position.base = initBaseBoard()
-  result.position.castlingRights = allCastlingRights
-  result.finishSetup()
+  initBoard(initBaseBoard(), castlingRights = allCastlingRights)
 
 func transform*(board: Board,
                 apply: proc (bb: Bitboard): Bitboard {.nimcall, noSideEffect.}

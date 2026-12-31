@@ -1,16 +1,18 @@
 ## Internal helpers for parsing untrusted text.
 
-import std/parseutils
+import std/options
 
-func parseWholeInt*(text: string, value: var int): bool =
-  ## Parses a text that consists entirely of an integer.
+func parseCount*(text: string): Option[int] =
+  ## Reads a whole number that is not negative.
   ##
-  ## Returns false and leaves `value` unchanged if the text is malformed or
-  ## the integer is out of range, where `parseInt` would raise.
-  var parsed = 0
-  try:
-    result = parseInt(text, parsed) == text.len
-  except ValueError:
-    result = false
-  if result:
-    value = parsed
+  ## Returns none if there is anything other than digits, or if the number is
+  ## too large.
+  var number = 0
+  for c in text:
+    if c notin {'0'..'9'}:
+      return none[int]()
+    let digit = ord(c) - ord('0')
+    if number > (high(int) - digit) div 10:
+      return none[int]()
+    number = 10 * number + digit
+  if text.len > 0: some(number) else: none[int]()
