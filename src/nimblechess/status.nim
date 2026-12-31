@@ -14,4 +14,3 @@ type
     OppositeCheck
     ImpossibleCheck
     TooMuchMaterial
-    Variant

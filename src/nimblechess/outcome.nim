@@ -14,9 +14,6 @@ type
     FivefoldRepetition
     FiftyMoves
     ThreefoldRepetition
-    VariantWin
-    VariantLoss
-    VariantDraw
 
   Outcome* = object
     ## Information about the outcome of an ended game.
