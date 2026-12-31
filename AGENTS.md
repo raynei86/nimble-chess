@@ -34,8 +34,8 @@ finding with a small program before adding it.
   marked as promoted.
 - `nimony.args` and `nimony.paths` hold the compiler options and search paths.
 - Tests use `tests/minitest.nim`, because Nimony has no `unittest`. Import the
-  module under test directly, since `import nimblechess` pulls in modules that
-  have not been rewritten yet.
+  module under test directly. Only `tnimblechess.nim` imports `nimblechess`, to
+  test what it exports.
 - The API may break where that helps. Return `Option` when there is only one
   possible reason for failure. An empty `Option.get` ends the program, so
   check `isSome` first.
@@ -83,9 +83,12 @@ finding with a small program before adding it.
   type, not with an `int`.
 - `var board = initBoard()` does not compile at the top level of a file that
   imports `board.nim`, because the module has the same name. It works inside a
-  procedure or a block. Exporting the module from another one does not help, but
-  exporting its names does, as `board.nim` does for `outcome.nim`. Use this to
-  solve the problem when `nimblechess.nim` is rewritten.
+  procedure or a block. This is why `nimblechess.nim` exports names instead of
+  modules.
+- Add every new public type, constant and sum type branch to `nimblechess.nim`.
+  A function only needs an entry if none of its parameters has a type from its
+  own module, or if it can be passed to `transform`. Write `fen.fen` for a name
+  that is also a module, but only the name for a template.
 - Use a sum type for a value that can be of several kinds, as in `EpdValue`.
   Give its branches a prefix, because they hide other types with the same name.
   Write `==` by hand.
@@ -94,8 +97,9 @@ finding with a small program before adding it.
   computes its hash once.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
   `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim`, `fen.nim`,
-  `notation.nim`, `epd.nim` and `packed.nim`. Together they cover `board.nim`
-  on `master`, except for the variants. `nimblechess.nim` comes next.
+  `notation.nim`, `epd.nim`, `packed.nim` and `nimblechess.nim`. Together they
+  cover the core of `master`, except for the variants. `polyglot.nim` comes
+  next.
 
 API changes from the Nim 2 version:
 
@@ -186,6 +190,9 @@ API changes from the Nim 2 version:
   `EnPassantMode` includes it.
 - `isRepetition`, `canClaimThreefoldRepetition` and `outcome` compare the
   positions on the move stack, instead of taking back all moves.
+- `import nimblechess` no longer exports its modules, so `board.initBoard()`
+  does not work. It also exports the most useful names of `std/options` and
+  `std/result`.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
   `Termination`, `isVariantEnd` and the like, and the Chess960 functions are
   gone. A `~` in a FEN is an error.
@@ -237,8 +244,8 @@ Core library (`src/nimblechess/`):
 | `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
 | `private/bits.nim` | internal bit scans based on compiler intrinsics |
 
-`src/nimblechess.nim` re-exports the core modules only. Polyglot, PGN, and
-the engine protocol layer are imported separately (`nimblechess/polyglot`,
+`src/nimblechess.nim` exports the names of the core modules only. Polyglot, PGN
+and the engine protocol layer are imported separately (`nimblechess/polyglot`,
 `nimblechess/pgn`, `nimblechess/engine`):
 
 | Module                       | Contents                                                                                  |
