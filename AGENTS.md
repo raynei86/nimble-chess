@@ -86,12 +86,15 @@ finding with a small program before adding it.
   procedure or a block. Exporting the module from another one does not help, but
   exporting its names does, as `board.nim` does for `outcome.nim`. Use this to
   solve the problem when `nimblechess.nim` is rewritten.
+- Use a sum type for a value that can be of several kinds, as in `EpdValue`.
+  Give its branches a prefix, because they hide other types with the same name.
+  Write `==` by hand.
 - Notation gets its own modules, such as `fen.nim`, which only use what
   `board.nim` exports. `initBoard(base, turn, ...)` creates any position and
   computes its hash once.
 - Rewritten so far: `piece.nim`, `bitboard.nim`, `move.nim`, `status.nim`,
-  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim`, `fen.nim` and
-  `notation.nim`. EPD and the packed format are still missing. Look at
+  `outcome.nim`, `zobrist.nim`, `baseboard.nim`, `board.nim`, `fen.nim`,
+  `notation.nim` and `epd.nim`. The packed format is still missing. Look at
   `board.nim` on `master` for the Nim 2 version and its tests.
 
 API changes from the Nim 2 version:
@@ -163,6 +166,18 @@ API changes from the Nim 2 version:
 - `parseUci` and `parseSan` reject a king that takes its own rook, such as
   `e1h1`.
 - `board.withoutStack` is new. It copies the position without the move stack.
+- `Board.fromEpd` returns a tuple with a `board` and its `operations`. `setEpd`
+  is gone. Assign the new board instead.
+- `EpdOperations` is a sequence of pairs instead of a table. `board.epd` takes
+  it as it is, and `operations.value("bm")` gets an operand as an `Option`.
+- `EpdValue` is a sum type. Use `case value of EpdText(text)` instead of `kind`
+  and the fields. `EpdMoves` replaces both `SingleMove` and `MoveList`.
+- The operands of `am`, `bm` and `pv` are always moves or a text, never a
+  number.
+- Every operation can have several moves. Only those of `am` and `bm` are
+  sorted.
+- `hmvc` and `fmvn` must be whole numbers that are not negative. An opcode
+  cannot contain a quote or a semicolon.
 - `isRepetition`, `canClaimThreefoldRepetition` and `outcome` compare the
   positions on the move stack, instead of taking back all moves.
 - `Move.drop`, `BaseBoard.promoted`, `Status.Variant`, the variant values of
@@ -209,6 +224,7 @@ Core library (`src/nimblechess/`):
 | `board.nim`     | `Board`: rules, movegen, history, game end, validity             |
 | `fen.nim`       | reading and writing FEN                                          |
 | `notation.nim`  | reading and writing moves in UCI and SAN                         |
+| `epd.nim`       | reading and writing EPD with operations                          |
 | `polyglot.nim`  | Polyglot Zobrist hashing and `.bin` opening book reader          |
 | `pgn.nim`       | PGN game tree, parser, writer, time controls and annotations      |
 | `private/parsing.nim` | internal integer parsing that reports overflow instead of raising |
@@ -259,8 +275,8 @@ Board:
 - Validity: `status` (a `set[Status]`, empty means valid), `isValid`.
 - Packing: `pack`, `unpack`.
 
-EPD: `EpdValueKind`, `EpdValue`, `EpdOperations` (an `OrderedTable`),
-`epdValue(...)`, `epd(operations, ...)`, `setEpd`, `Board.fromEpd`.
+EPD: `EpdValue` (a sum type), `EpdOperations` (a sequence of pairs),
+`epdValue(...)`, `epd(operations, ...)`, `value(opcode)`, `Board.fromEpd`.
 
 Polyglot (`nimblechess/polyglot`): `polyglotHash`, `PolyglotEntry`,
 `PolyglotBook`, `parsePolyglotBook`, `openPolyglotBook`, `len`, `[]`,
@@ -313,7 +329,7 @@ Zobrist hash.
   functions made perft 2% to 5% slower.
 - **Absence is `Option`.** Use `Option[T]` for values that may not exist.
 - **Recoverable errors are `Result`.** Parsing user input (`fromBoardFen`,
-  `parseUci`, `parseSan`, `setEpd`, `pack`, `unpack`, ...) returns
+  `parseUci`, `parseSan`, `fromEpd`, `pack`, `unpack`, ...) returns
   `Result[..., string]`. An argument that is simply out of range is a
   programmer error, so state it with `{.requires.}`.
 - **Naming/style.** camelCase identifiers. Doc comments use single backticks.

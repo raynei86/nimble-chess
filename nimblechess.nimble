@@ -15,7 +15,7 @@ requires "regex >= 0.27.0"
 
 # Tests of the modules that have been rewritten for Nimony so far.
 const nimonyTests = ["tpiece", "tbitboard", "tmove", "toutcome", "tbaseboard",
-  "tboard", "tmovegen", "tgameend", "tfen", "tnotation",
+  "tboard", "tmovegen", "tgameend", "tfen", "tnotation", "tepd",
   "tzobrist"]
 
 task test, "run the tests of the modules rewritten for Nimony":

@@ -20,8 +20,8 @@ type
     Always
       ## After every pawn move of two squares.
 
-func fen*(board: Board, enPassant = EnPassantMode.Legal): string =
-  ## Gets the FEN of the position.
+func epd*(board: Board, enPassant = EnPassantMode.Legal): string =
+  ## Gets the position as an EPD, which is a FEN without the move counters.
   ##
   ## Castling rights that are impossible in the position are left out.
   result = board.boardFen
@@ -42,6 +42,11 @@ func fen*(board: Board, enPassant = EnPassantMode.Legal): string =
   result.add(' ')
   result.add(if hasEpSquare: board.epSquare.get.name else: "-")
 
+func fen*(board: Board, enPassant = EnPassantMode.Legal): string =
+  ## Gets the FEN of the position.
+  ##
+  ## Castling rights that are impossible in the position are left out.
+  result = board.epd(enPassant)
   result.add(' ')
   result.add($board.halfmoveClock)
   result.add(' ')

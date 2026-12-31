@@ -16,3 +16,15 @@ func parseCount*(text: string): Option[int] =
       return none[int]()
     number = 10 * number + digit
   if text.len > 0: some(number) else: none[int]()
+
+func parseInteger*(text: string): Option[int] =
+  ## Reads a whole number with an optional sign.
+  ##
+  ## Returns none if there is anything else, or if the number does not fit.
+  if text == $low(int):
+    # Without its sign, this number is too large.
+    return some(low(int))
+  if text.len == 0 or text[0] notin {'+', '-'}:
+    return parseCount(text)
+  let count = parseCount(text[1 ..< text.len])
+  if count.isSome and text[0] == '-': some(-count.get) else: count
